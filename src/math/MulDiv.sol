@@ -31,76 +31,142 @@ library MulDiv {
 
     /// @notice The full 512-bit product `x * y = hi * 2^256 + lo`.
     function mul512(uint256 x, uint256 y) internal pure returns (uint256 hi, uint256 lo) {
+        uint256 mm;
         assembly ("memory-safe") {
-            let mm := mulmod(x, y, not(0x00))
+            mm := mulmod(x, y, not(0x00))
             lo := mul(x, y)
-            hi := sub(sub(mm, lo), lt(mm, lo))
         }
+        hi = crtHigh(mm, lo);
     }
 
     /// @notice floor(x * y / d). Reverts if `d == 0` or the result overflows uint256.
     function mulDiv(uint256 x, uint256 y, uint256 d) internal pure returns (uint256 z) {
-        assembly ("memory-safe") {
-            let mm := mulmod(x, y, not(0x00))
-            let lo := mul(x, y)
-            let hi := sub(sub(mm, lo), lt(mm, lo))
+        (uint256 hi, uint256 lo) = mul512(x, y);
 
-            // Fast path: product fits in 256 bits. Only `d == 0` can fail.
-            if iszero(hi) {
-                if iszero(d) {
-                    mstore(0x00, 0xad251c27) // `MulDivFailed()`
-                    revert(0x1c, 0x04)
-                }
+        // Fast path: the product fits in 256 bits. Only `d == 0` can fail.
+        if (hi == 0) {
+            if (d == 0) _fail();
+            assembly ("memory-safe") {
                 z := div(lo, d)
             }
-            if hi {
-                // The quotient fits in 256 bits iff hi < d. This also rejects d == 0.
-                if iszero(gt(d, hi)) {
-                    mstore(0x00, 0xad251c27) // `MulDivFailed()`
-                    revert(0x1c, 0x04)
-                }
+            return z;
+        }
 
-                // Step 2: make [hi lo] divisible by d.
-                let r := mulmod(x, y, d)
-                hi := sub(hi, gt(r, lo))
-                lo := sub(lo, r)
+        // The quotient fits in 256 bits iff x*y < d * 2^256 iff hi < d. This also rejects d == 0.
+        if (d <= hi) _fail();
 
-                // Step 3: factor out powers of two. `twos` is the largest power of two
-                // dividing d (lowest set bit). This is always >= 1 because d != 0.
-                let twos := and(d, sub(0x00, d))
-                d := div(d, twos)
-                lo := div(lo, twos)
-                // Shift hi's bits into lo: multiply hi by 2^256 / twos. We compute that as
-                // (2^256 - twos) / twos + 1 to stay in 256-bit arithmetic.
-                lo := or(lo, mul(hi, add(div(sub(0x00, twos), twos), 0x01)))
+        uint256 r;
+        assembly ("memory-safe") {
+            r := mulmod(x, y, d)
+        }
+        (hi, lo) = sub512(hi, lo, r); // now [hi lo] is an exact multiple of d
+        (lo, d) = divTwos(hi, lo, d); // d is now odd and lo = low word of [hi lo] / twos
+        unchecked {
+            z = lo * invOdd(d); // exact division = multiplication by the inverse
+        }
+    }
 
-                // Step 4: inverse of odd d mod 2^256.
-                let inv := xor(mul(0x03, d), 0x02) // correct to 4 bits
-                inv := mul(inv, sub(0x02, mul(d, inv))) // 8
-                inv := mul(inv, sub(0x02, mul(d, inv))) // 16
-                inv := mul(inv, sub(0x02, mul(d, inv))) // 32
-                inv := mul(inv, sub(0x02, mul(d, inv))) // 64
-                inv := mul(inv, sub(0x02, mul(d, inv))) // 128
-                inv := mul(inv, sub(0x02, mul(d, inv))) // 256
+    // -----------------------------------------------------------------------------------------
+    // Algorithm steps. Each one is proven separately in test/math/MulDiv.halmos.t.sol. They are
+    // `internal` so the proofs run against this exact code. The compiler inlines them.
+    // -----------------------------------------------------------------------------------------
 
-                // Step 5: exact division as multiplication by the inverse.
-                z := mul(lo, inv)
-            }
+    /// @dev Step 1 (CRT recombination): given lo = P mod 2^256 and mm = P mod (2^256 - 1) for
+    ///      some P <= (2^256 - 1)^2, returns hi = floor(P / 2^256).
+    function crtHigh(uint256 mm, uint256 lo) internal pure returns (uint256 hi) {
+        assembly ("memory-safe") {
+            hi := sub(sub(mm, lo), lt(mm, lo))
+        }
+    }
+
+    /// @dev Step 2: [hi lo] - r as a 512-bit subtraction (requires r <= [hi lo]).
+    function sub512(uint256 hi, uint256 lo, uint256 r) internal pure returns (uint256 hiOut, uint256 loOut) {
+        assembly ("memory-safe") {
+            hiOut := sub(hi, gt(r, lo))
+            loOut := sub(lo, r)
+        }
+    }
+
+    /// @dev Step 3: let twos = largest power of two dividing d (d != 0). Returns d / twos (odd),
+    ///      and the low word of [hi lo] / twos (requires twos | lo).
+    function divTwos(uint256 hi, uint256 lo, uint256 d) internal pure returns (uint256 loOut, uint256 dOdd) {
+        uint256 twos = lowestBit(d);
+        (loOut, dOdd) = (shiftDown512(hi, lo, twos), div256(d, twos));
+    }
+
+    /// @dev Step 3a: the lowest set bit of d, i.e. 2^s where d = odd * 2^s.
+    function lowestBit(uint256 d) internal pure returns (uint256 twos) {
+        assembly ("memory-safe") {
+            twos := and(d, sub(0x00, d))
+        }
+    }
+
+    /// @dev Step 3b: for twos = 2^s, the low word of [hi lo] >> s (requires twos | lo).
+    ///      Computes hi * (2^256 / twos) as hi * ((2^256 - twos) / twos + 1) to stay in 256 bits.
+    function shiftDown512(uint256 hi, uint256 lo, uint256 twos) internal pure returns (uint256 loOut) {
+        assembly ("memory-safe") {
+            loOut := or(div(lo, twos), mul(hi, add(div(sub(0x00, twos), twos), 0x01)))
+        }
+    }
+
+    /// @dev Plain EVM division (floor; 0 when b == 0). Separate so the proofs can target it.
+    function div256(uint256 a, uint256 b) internal pure returns (uint256 c) {
+        assembly ("memory-safe") {
+            c := div(a, b)
+        }
+    }
+
+    /// @dev Step 4: inverse of odd d mod 2^256, as a 4-bit seed then 6 Newton steps.
+    function invOdd(uint256 d) internal pure returns (uint256 inv) {
+        inv = newtonSeed(d); // correct to 4 bits
+        inv = newtonStep(d, inv); // 8
+        inv = newtonStep(d, inv); // 16
+        inv = newtonStep(d, inv); // 32
+        inv = newtonStep(d, inv); // 64
+        inv = newtonStep(d, inv); // 128
+        inv = newtonStep(d, inv); // 256
+    }
+
+    /// @dev (3d) xor 2 is an inverse of odd d mod 2^4.
+    function newtonSeed(uint256 d) internal pure returns (uint256 inv) {
+        assembly ("memory-safe") {
+            inv := xor(mul(0x03, d), 0x02)
+        }
+    }
+
+    /// @dev If d * inv == 1 mod 2^k, the result is an inverse mod 2^(2k).
+    function newtonStep(uint256 d, uint256 inv) internal pure returns (uint256 next) {
+        assembly ("memory-safe") {
+            next := mul(inv, sub(0x02, mul(d, inv)))
+        }
+    }
+
+    function _fail() private pure {
+        assembly ("memory-safe") {
+            mstore(0x00, 0xad251c27) // `MulDivFailed()`
+            revert(0x1c, 0x04)
         }
     }
 
     /// @notice ceil(x * y / d). Reverts if `d == 0` or the result overflows uint256.
     function mulDivUp(uint256 x, uint256 y, uint256 d) internal pure returns (uint256 z) {
         z = mulDiv(x, y, d); // reverts on d == 0, so the mulmod below is safe
+        bool hasRemainder;
         assembly ("memory-safe") {
-            if mulmod(x, y, d) {
-                z := add(0x01, z)
-                // floor was 2^256 - 1 and there is a remainder: the ceiling does not fit.
-                if iszero(z) {
-                    mstore(0x00, 0xad251c27) // `MulDivFailed()`
-                    revert(0x1c, 0x04)
-                }
+            hasRemainder := iszero(iszero(mulmod(x, y, d)))
+        }
+        z = roundUp(z, hasRemainder);
+    }
+
+    /// @dev z + 1 if `up`, else z. Reverts if that does not fit, i.e. floor was 2^256 - 1 and
+    ///      there is a remainder. Separate so the proofs can target it.
+    function roundUp(uint256 z, bool up) internal pure returns (uint256) {
+        if (up) {
+            if (z == type(uint256).max) _fail();
+            unchecked {
+                ++z;
             }
         }
+        return z;
     }
 }

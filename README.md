@@ -93,37 +93,74 @@ The algorithm, documented step by step in the source:
 **Rounding rule:** round in the protocol's favor. Use floor for amounts paid out and ceil for
 amounts charged, so rounding error can never be turned into profit.
 
-### Verification
+### Formal verification (Halmos)
 
-No SMT or proof tooling (Halmos, Certora, Lean) is set up yet, so correctness is checked
-against **two independent oracles**:
+`test/math/MulDiv.halmos.t.sol` has **15 symbolic proofs**, each checked for **every** 256-bit
+input. They run in about 55 seconds:
+
+```bash
+uv tool install --python 3.12 halmos    # one-time
+halmos --match-contract MulDivSymbolicTest --test-parallel
+```
+
+Stating the whole spec in one query (x·y/d against a 512-bit reference) times out, because
+SMT solvers can't handle 256-bit nonlinear multiplication and division at that size. So the
+library is split into small `internal` step functions, which the compiler inlines (gas went
+*down*). Each step is proven separately against the library's own code. The algebra that
+chains them is short:
+
+| Step | Claim, for all inputs | Proof |
+|---|---|---|
+| `crtHigh` | From P mod 2^256 and P mod (2^256−1), recovers hi = ⌊P/2^256⌋ for any P ≤ (2^256−1)² | `check_crtHigh` |
+| overflow check | ⌊P/d⌋ < 2^256 ⇔ hi < d | algebra: P = hi·2^256 + lo |
+| `sub512` | [hi lo] − r with borrow is exact 512-bit subtraction | `check_sub512` |
+| `lowestBit` | For d = odd·2^s, returns 2^s | `check_lowestBit` |
+| `shiftDown512` | For every s, the low word of [hi lo] >> s (when 2^s divides lo) | `check_shiftDown512_allShifts` |
+| `div256` | For every s, (odd·2^s)/2^s = odd | `check_divPow2_allShifts` |
+| `newtonSeed` | (3d) xor 2 inverts odd d mod 2^4 | `check_newtonSeed` |
+| `newtonStep` | Inverse mod 2^k ⇒ inverse mod 2^2k, for k = 4…128 | `check_newtonStep_*` |
+| final multiply | d·inv ≡ 1 ⇒ (q·d mod 2^256)·inv ≡ q | `check_exactDivision` |
+| `roundUp` | z+1 when rounding up, revert exactly when that overflows | `check_roundUp` |
+| `mulDivUp` | ceil = floor + (remainder ≠ 0), reverts exactly when that overflows | `check_mulDivUp` |
+
+The rest relies on EVM semantics for `mul`, `mulmod` and `div`.
+
+Tricks that made the proofs solvable:
+- **Newton's method** in one query (13 chained 256-bit multiplies) times out. Six lemmas of
+  the form "correct to k bits ⇒ correct to 2k bits" each solve in under a minute with Yices.
+  Z3 timed out on five of the six.
+- **Division by a symbolic power of two** times out. With the shift amount fixed it solves
+  instantly, so the proof checks all 256 shift amounts, one query each. The `or` is computed
+  without branching so the number of paths doesn't multiply.
+- **The 512-bit product** reduces to the CRT recombination step, which needs no
+  multiplication at all.
+
+**The proofs are mutation-tested too.** Nine deliberate bugs, one per step, were each caught
+with a concrete counterexample, every time by the lemma for that step. Two lessons:
+- The first `check_mulDivUp` missed a deleted overflow check. It used a checked `f + 1`,
+  which panics inside the test, and **Halmos ignores panics other than `assert`**, so the
+  bad case was silently skipped.
+- The fixed version only *timed out* on the bug, because finding inputs whose floor is
+  exactly 2^256−1 is a hard search. Splitting out `roundUp` gave an instant counterexample
+  (`z = 2^256−1, up = true`). A timeout is not a catch.
+
+### Testing (Foundry)
+
+The proofs cover every input. The tests below cross-check against independent oracles and
+make good regression tests:
 
 | Test | What it checks | Runs |
 |---|---|---|
-| `testFuzz_matchesReference` | Exact value *and* revert behavior match a naive reference: 128-bit-limb schoolbook multiply and bit-by-bit long division. The reference shares no tricks with the optimized code | 10,000 |
+| `testFuzz_matchesReference` | Exact value *and* revert behavior match a naive reference: 128-bit-limb schoolbook multiply and bit-by-bit long division | 10,000 |
 | `testFuzz_matchesPython` | The same against Python's exact big integers, through Foundry FFI (`test/oracle/muldiv.py`) | 300 |
 | `testFuzz_nearOverflowBoundary` | Inputs whose quotient is near 2^256 | 10,000 |
 | `testFuzz_floorBrackets` | floor·d ≤ x·y < (floor+1)·d, checked in 512-bit arithmetic | 10,000 |
-| `testFuzz_ceilMinusFloor` | ceil − floor = (x·y mod d ≠ 0) | 10,000 |
-| `testFuzz_commutative`, `testFuzz_mul512_matchesReference` | Symmetry and the raw 512-bit product | 10,000 each |
-| `test_edgeCases` | `d = 0`, a quotient of exactly 2^256, a floor of exactly 2^256−1 with a remainder (so ceil must revert; inputs found by search), and a divisor of 3·2^250 | n/a |
+| `testFuzz_ceilMinusFloor`, `testFuzz_commutative`, `testFuzz_mul512_matchesReference` | Rounding relation, symmetry, the raw 512-bit product | 10,000 each |
+| `test_edgeCases` | `d = 0`, a quotient of exactly 2^256, a floor of exactly 2^256−1 with a remainder (inputs found by search), and a divisor of 3·2^250 | n/a |
 
-Fuzz inputs are spread across all bit lengths (`_shape`), because uniformly random uint256
-values are almost always huge and miss the fast path and small divisors. Any revert other
-than `MulDivFailed()`, such as a Panic, fails the test.
-
-**Mutation testing.** Seven deliberate bugs were introduced one at a time, and all seven
-were caught:
-- dropped borrow in the 512-bit product (in `mul512` and in `mulDiv`)
-- `hi ≥ d` overflow check weakened to `hi > d`
-- wrong borrow when subtracting the remainder
-- only 5 Newton steps
-- missing ceil overflow check
-- missing `d == 0` check on the fast path
-
-One lesson: random fuzzing **did not** catch the off-by-one in the overflow check. `hi == d`
-happens about once in 2^256 random inputs. Only the targeted boundary test and the
-hand-picked edge cases caught it.
+Fuzz mutation testing (seven injected bugs) caught all seven. But random fuzzing **missed**
+an off-by-one in the overflow check (`hi == d` happens about once in 2^256 random inputs).
+Only the boundary test and the hand-picked cases caught it. That is the case for proofs.
 
 ### Gas
 
@@ -131,12 +168,12 @@ These numbers include the `gasleft()` measurement overhead (`test/math/MulDivGas
 
 | Path | Gas |
 |---|---|
-| `mulDiv`, product fits in 256 bits | 223 |
-| `mulDiv`, 512-bit product | ~500 |
-| `mulDivUp`, 512-bit product | 573 |
+| `mulDiv`, product fits in 256 bits | 162 |
+| `mulDiv`, 512-bit product | ~412 |
+| `mulDivUp`, 512-bit product | 484 |
 
 ### Next steps
 
-- Formal proofs with Halmos (symbolic) or Lean 4 for full-domain guarantees. Fuzzing only
-  samples the input space.
+- Prove `mul512` in one query with Bitwuzla, or in Lean 4, to remove the reliance on
+  EVM-semantics glue.
 - `sqrt`, `log2` and fixed-point `exp`/`ln` with proven error bounds.

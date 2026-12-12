@@ -17,6 +17,10 @@ contract MulDivHarness {
     function mul512(uint256 x, uint256 y) external pure returns (uint256 hi, uint256 lo) {
         return MulDiv.mul512(x, y);
     }
+
+    function roundUp(uint256 z, bool up) external pure returns (uint256) {
+        return MulDiv.roundUp(z, up);
+    }
 }
 
 /// @dev Deliberately naive reference: schoolbook multiplication in 128-bit limbs and
