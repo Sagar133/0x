@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {IERC20} from "forge-std/interfaces/IERC20.sol";
+
+import {MiniSettler} from "src/MiniSettler.sol";
+import {IMiniSettlerActions} from "src/IMiniSettlerActions.sol";
+import {ISignatureTransfer, PERMIT2} from "src/interfaces/ISignatureTransfer.sol";
+import {IUniswapV3Pool, IUniswapV3SwapCallback} from "src/interfaces/IUniswapV3Pool.sol";
+
+/// @notice End-to-end tests against live Ethereum mainnet state: the real Permit2 and real
+///         UniswapV3 pools. Nothing under test is mocked.
+///
+///         Set MAINNET_RPC_URL to pin your own node; otherwise a public RPC is used at the
+///         latest block (non-archive public nodes cannot serve old blocks).
+contract MiniSettlerForkTest is Test {
+    IERC20 constant USDC = IERC20(0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48);
+    IERC20 constant WETH = IERC20(0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2);
+    IERC20 constant DAI = IERC20(0x6B175474E89094C44Da98b954EedeAC495271d0F);
+
+    bytes32 constant TOKEN_PERMISSIONS_TYPEHASH = keccak256("TokenPermissions(address token,uint256 amount)");
+    bytes32 constant PERMIT_TRANSFER_FROM_TYPEHASH = keccak256(
+        "PermitTransferFrom(TokenPermissions permitted,address spender,uint256 nonce,uint256 deadline)TokenPermissions(address token,uint256 amount)"
+    );
+
+    MiniSettler settler;
+    // Not a well-known key such as 0xA11CE: on mainnet those addresses have been given code
+    // with EIP-7702 delegations, which makes Permit2 check signatures through ERC-1271 instead.
+    uint256 takerKey;
+    address taker;
+    address attacker = makeAddr("attacker");
+
+    uint256 constant SELL = 1_000e6; // 1,000 USDC
+
+    function setUp() public {
+        vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("https://ethereum-rpc.publicnode.com")));
+        settler = new MiniSettler();
+        (taker, takerKey) = makeAddrAndKey("mini-settler taker");
+        assertEq(taker.code.length, 0, "taker must be a plain EOA");
+
+        deal(address(USDC), taker, SELL);
+        // One-time, standard Permit2 setup: the taker approves Permit2, never the settler.
+        vm.prank(taker);
+        USDC.approve(address(PERMIT2), type(uint256).max);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    function _permit(IERC20 token, uint256 amount, uint256 nonce)
+        internal
+        view
+        returns (ISignatureTransfer.PermitTransferFrom memory)
+    {
+        return ISignatureTransfer.PermitTransferFrom({
+            permitted: ISignatureTransfer.TokenPermissions({token: address(token), amount: amount}),
+            nonce: nonce,
+            deadline: block.timestamp + 1 hours
+        });
+    }
+
+    function _sign(ISignatureTransfer.PermitTransferFrom memory p, address spender, uint256 key)
+        internal
+        view
+        returns (bytes memory)
+    {
+        bytes32 structHash = keccak256(
+            abi.encode(
+                PERMIT_TRANSFER_FROM_TYPEHASH,
+                keccak256(abi.encode(TOKEN_PERMISSIONS_TYPEHASH, p.permitted.token, p.permitted.amount)),
+                spender,
+                p.nonce,
+                p.deadline
+            )
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", PERMIT2.DOMAIN_SEPARATOR(), structHash));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(key, digest);
+        return abi.encodePacked(r, s, v);
+    }
+
+    function _noSlippage() internal pure returns (MiniSettler.Slippage memory) {
+        return MiniSettler.Slippage({recipient: address(0), buyToken: IERC20(address(0)), minAmountOut: 0});
+    }
+
+    function _assertNoCustody() internal view {
+        assertEq(USDC.balanceOf(address(settler)), 0, "settler kept USDC");
+        assertEq(WETH.balanceOf(address(settler)), 0, "settler kept WETH");
+        assertEq(DAI.balanceOf(address(settler)), 0, "settler kept DAI");
+    }
+
+    // ---------------------------------------------------------------- happy paths
+
+    /// VIP: Permit2 pays the pool from the taker's wallet inside the callback, and the pool pays
+    /// the taker directly. Zero custody.
+    function test_vip_singleHop_usdcToWeth() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP,
+            (taker, p, abi.encodePacked(USDC, uint24(500), WETH), _sign(p, address(settler), takerKey), 1)
+        );
+
+        vm.prank(taker);
+        uint256 g = gasleft();
+        settler.execute(_noSlippage(), actions);
+        emit log_named_uint("gas: VIP USDC->WETH", g - gasleft());
+
+        assertEq(USDC.balanceOf(taker), 0, "taker USDC not spent");
+        assertGt(WETH.balanceOf(taker), 0, "taker got no WETH");
+        _assertNoCustody();
+    }
+
+    /// VIP multihop USDC -> WETH -> DAI. With a stable-to-stable round trip we can assert a tight
+    /// price bound without an oracle: fees are 0.05% + 0.3%.
+    function test_vip_multiHop_usdcToWethToDai() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP,
+            (
+                taker,
+                p,
+                abi.encodePacked(USDC, uint24(500), WETH, uint24(3000), DAI),
+                _sign(p, address(settler), takerKey),
+                985e18
+            )
+        );
+
+        vm.prank(taker);
+        settler.execute(_noSlippage(), actions);
+
+        assertGt(DAI.balanceOf(taker), 985e18, "bad DAI fill");
+        assertLt(DAI.balanceOf(taker), 1_015e18, "implausible DAI fill");
+        _assertNoCustody();
+    }
+
+    /// Custody path: pull funds into the settler, split 50/50 across two fee tiers, then the
+    /// final slippage check sends the total output to the taker.
+    function test_custody_splitAcrossPools_thenSettle() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](3);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.TRANSFER_FROM, (address(settler), p, _sign(p, address(settler), takerKey))
+        );
+        // 50% of current balance, then 100% of what is left.
+        actions[1] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3, (address(settler), 5_000, abi.encodePacked(USDC, uint24(500), WETH), 0)
+        );
+        actions[2] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3, (address(settler), 10_000, abi.encodePacked(USDC, uint24(3000), WETH), 0)
+        );
+
+        vm.prank(taker);
+        uint256 out = settler.execute(MiniSettler.Slippage(taker, WETH, 1), actions);
+
+        assertEq(WETH.balanceOf(taker), out, "reported != received");
+        assertGt(out, 0);
+        _assertNoCustody();
+    }
+
+    // ---------------------------------------------------------------- slippage
+
+    function test_revert_finalSlippage() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](2);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.TRANSFER_FROM, (address(settler), p, _sign(p, address(settler), takerKey))
+        );
+        actions[1] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3, (address(settler), 10_000, abi.encodePacked(USDC, uint24(500), WETH), 0)
+        );
+
+        vm.prank(taker);
+        vm.expectPartialRevert(MiniSettler.TooMuchSlippage.selector);
+        settler.execute(MiniSettler.Slippage(taker, WETH, type(uint256).max), actions);
+    }
+
+    function test_revert_perLegSlippage() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP,
+            (taker, p, abi.encodePacked(USDC, uint24(500), WETH), _sign(p, address(settler), takerKey), type(uint256).max)
+        );
+
+        vm.prank(taker);
+        vm.expectPartialRevert(MiniSettler.TooMuchSlippage.selector);
+        settler.execute(_noSlippage(), actions);
+    }
+
+    // ---------------------------------------------------------------- attacks
+
+    /// A front-runner copies the taker's signed permit into their own transaction. Permit2
+    /// checks the signature against `owner = msg.sender of execute`, so it fails.
+    function test_attack_stolenPermitSignature() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes memory sig = _sign(p, address(settler), takerKey);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP, (attacker, p, abi.encodePacked(USDC, uint24(500), WETH), sig, 0)
+        );
+
+        vm.prank(attacker);
+        vm.expectRevert(); // Permit2: InvalidSigner
+        settler.execute(_noSlippage(), actions);
+        assertEq(USDC.balanceOf(taker), SELL, "taker lost funds");
+    }
+
+    /// A signature can only be spent once (Permit2 nonce).
+    function test_attack_replayPermit() public {
+        deal(address(USDC), taker, 2 * SELL);
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP,
+            (taker, p, abi.encodePacked(USDC, uint24(500), WETH), _sign(p, address(settler), takerKey), 0)
+        );
+
+        vm.startPrank(taker);
+        settler.execute(_noSlippage(), actions);
+        vm.expectRevert(); // Permit2: InvalidNonce
+        settler.execute(_noSlippage(), actions);
+        vm.stopPrank();
+    }
+
+    /// Anyone calling the callback directly, e.g. a fake pool demanding payment, is rejected.
+    /// Uses a typed call: `expectRevert` on a low-level `.call` does not fail the test when the
+    /// call succeeds, so a version of this test using `.call` passed even with the guard deleted.
+    function test_attack_directCallback() public {
+        deal(address(USDC), address(settler), SELL); // even if the settler held funds
+        bytes memory cbData = abi.encode(false, address(USDC), _permit(USDC, 0, 0), "");
+        vm.prank(attacker);
+        vm.expectRevert(MiniSettler.InvalidCallback.selector);
+        IUniswapV3SwapCallback(address(settler)).uniswapV3SwapCallback(int256(SELL), 0, cbData);
+        assertEq(USDC.balanceOf(attacker), 0, "attacker drained settler");
+    }
+
+    /// BASIC must not be usable to make the settler call Permit2 (it would spend whatever
+    /// signature the attacker supplies, as the settler).
+    function test_attack_basicTargetsPermit2() public {
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.BASIC, (address(USDC), 0, address(PERMIT2), 0, abi.encode(uint256(0)))
+        );
+        vm.prank(attacker);
+        vm.expectRevert(abi.encodeWithSelector(MiniSettler.ConfusedDeputy.selector, address(PERMIT2)));
+        settler.execute(_noSlippage(), actions);
+    }
+
+    /// BASIC calling a real pool's `swap` directly triggers a callback the settler did not arm,
+    /// so the pool can never be paid from the settler's balance through it.
+    function test_attack_basicTriggersUnexpectedCallback() public {
+        deal(address(USDC), address(settler), SELL);
+        address pool = 0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640; // USDC/WETH 0.05%
+        bytes memory swapCall = abi.encodeCall(
+            IUniswapV3Pool.swap,
+            (attacker, true, int256(SELL), 4295128740, abi.encode(false, address(USDC), _permit(USDC, 0, 0), ""))
+        );
+        bytes[] memory actions = new bytes[](1);
+        // BASIC writes the sell amount (0 here) into `data` at `offset`. Point it at the last
+        // word, the empty `sig` length inside the callback data, which is already 0.
+        actions[0] =
+            abi.encodeCall(IMiniSettlerActions.BASIC, (address(USDC), 0, pool, swapCall.length - 32, swapCall));
+
+        vm.prank(attacker);
+        vm.expectRevert(MiniSettler.InvalidCallback.selector);
+        settler.execute(_noSlippage(), actions);
+    }
+
+    function test_revert_permitNotFirst() public {
+        deal(address(USDC), address(settler), SELL); // so the first action has something to sell
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](2);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3, (address(settler), 10_000, abi.encodePacked(USDC, uint24(500), WETH), 0)
+        );
+        actions[1] = abi.encodeCall(
+            IMiniSettlerActions.TRANSFER_FROM, (address(settler), p, _sign(p, address(settler), takerKey))
+        );
+        vm.prank(taker);
+        vm.expectRevert(abi.encodeWithSelector(MiniSettler.PermitOnlyFirst.selector, 1));
+        settler.execute(_noSlippage(), actions);
+    }
+
+    function test_revert_vipTokenMismatch() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP,
+            (taker, p, abi.encodePacked(WETH, uint24(500), USDC), _sign(p, address(settler), takerKey), 0)
+        );
+        vm.prank(taker);
+        vm.expectRevert(abi.encodeWithSelector(MiniSettler.TokenMismatch.selector, address(USDC), address(WETH)));
+        settler.execute(_noSlippage(), actions);
+    }
+
+    /// Pool derivation must match the factory's own registry, or every callback check is
+    /// meaningless. Checked in both token orders and across fee tiers.
+    function test_poolDerivationMatchesFactory() public {
+        MiniSettlerHarness h = new MiniSettlerHarness();
+        uint24[3] memory fees = [uint24(500), 3000, 10000];
+        for (uint256 i; i < fees.length; ++i) {
+            (, bytes memory ret) = 0x1F98431c8aD98523631AE4a59f267346ea31F984.staticcall(
+                abi.encodeWithSignature("getPool(address,address,uint24)", address(WETH), address(USDC), fees[i])
+            );
+            address expected = abi.decode(ret, (address));
+            assertTrue(expected != address(0));
+            assertEq(h.pool(address(USDC), address(WETH), fees[i]), expected);
+            assertEq(h.pool(address(WETH), address(USDC), fees[i]), expected);
+        }
+    }
+}
+
+contract MiniSettlerHarness is MiniSettler {
+    function pool(address a, address b, uint24 fee) external pure returns (address) {
+        return _uniV3Pool(a, b, fee);
+    }
+}
