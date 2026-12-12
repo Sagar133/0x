@@ -6,6 +6,7 @@ architecture of [0x Settler](https://github.com/0xProject/0x-settler).
 - `src/MiniSettler.sol`: a small, readable settlement contract (see below)
 - `test/MiniSettler.fork.t.sol`: end-to-end tests against live Ethereum mainnet (real Permit2,
   real UniswapV3 pools, no mocks)
+- `src/math/MulDiv.sol`: full-precision `x * y / d` with explicit rounding (see below)
 - `notes/0x-settler-prep-guide.md`: an in-depth breakdown of 0x Settler's architecture, threat
   model and numerical code
 
@@ -74,3 +75,68 @@ Each of these is a natural next step.
 The classic test key `0xA11CE` maps to an address that now has an **EIP-7702 delegation**
 on mainnet. Permit2 therefore checked its signatures with ERC-1271 and rejected them. The
 fork tests use a fresh key and assert that the taker has no code.
+
+## MulDiv
+
+`MulDiv.mulDiv(x, y, d)` returns floor(x·y/d) and `MulDiv.mulDivUp` returns ceil(x·y/d). Both
+are exact for every uint256 input. They revert with `MulDivFailed()` only when `d == 0` or the
+rounded result does not fit in 256 bits. `MulDiv.mul512` returns the full 512-bit product.
+
+The algorithm, documented step by step in the source:
+1. A 512-bit product from `mul` and `mulmod(x, y, 2^256 - 1)`, using the Chinese Remainder Theorem.
+2. Subtract the remainder so the product is an exact multiple of `d`.
+3. Factor powers of two out of `d` and fold the high word into the low word.
+4. Invert the now-odd `d` mod 2^256 with 6 Newton–Raphson steps. Each step doubles the
+   correct bits: 4 → 8 → … → 256.
+5. The quotient is the low word times the inverse.
+
+**Rounding rule:** round in the protocol's favor. Use floor for amounts paid out and ceil for
+amounts charged, so rounding error can never be turned into profit.
+
+### Verification
+
+No SMT or proof tooling (Halmos, Certora, Lean) is set up yet, so correctness is checked
+against **two independent oracles**:
+
+| Test | What it checks | Runs |
+|---|---|---|
+| `testFuzz_matchesReference` | Exact value *and* revert behavior match a naive reference: 128-bit-limb schoolbook multiply and bit-by-bit long division. The reference shares no tricks with the optimized code | 10,000 |
+| `testFuzz_matchesPython` | The same against Python's exact big integers, through Foundry FFI (`test/oracle/muldiv.py`) | 300 |
+| `testFuzz_nearOverflowBoundary` | Inputs whose quotient is near 2^256 | 10,000 |
+| `testFuzz_floorBrackets` | floor·d ≤ x·y < (floor+1)·d, checked in 512-bit arithmetic | 10,000 |
+| `testFuzz_ceilMinusFloor` | ceil − floor = (x·y mod d ≠ 0) | 10,000 |
+| `testFuzz_commutative`, `testFuzz_mul512_matchesReference` | Symmetry and the raw 512-bit product | 10,000 each |
+| `test_edgeCases` | `d = 0`, a quotient of exactly 2^256, a floor of exactly 2^256−1 with a remainder (so ceil must revert; inputs found by search), and a divisor of 3·2^250 | n/a |
+
+Fuzz inputs are spread across all bit lengths (`_shape`), because uniformly random uint256
+values are almost always huge and miss the fast path and small divisors. Any revert other
+than `MulDivFailed()`, such as a Panic, fails the test.
+
+**Mutation testing.** Seven deliberate bugs were introduced one at a time, and all seven
+were caught:
+- dropped borrow in the 512-bit product (in `mul512` and in `mulDiv`)
+- `hi ≥ d` overflow check weakened to `hi > d`
+- wrong borrow when subtracting the remainder
+- only 5 Newton steps
+- missing ceil overflow check
+- missing `d == 0` check on the fast path
+
+One lesson: random fuzzing **did not** catch the off-by-one in the overflow check. `hi == d`
+happens about once in 2^256 random inputs. Only the targeted boundary test and the
+hand-picked edge cases caught it.
+
+### Gas
+
+These numbers include the `gasleft()` measurement overhead (`test/math/MulDivGas.t.sol`):
+
+| Path | Gas |
+|---|---|
+| `mulDiv`, product fits in 256 bits | 223 |
+| `mulDiv`, 512-bit product | ~500 |
+| `mulDivUp`, 512-bit product | 573 |
+
+### Next steps
+
+- Formal proofs with Halmos (symbolic) or Lean 4 for full-domain guarantees. Fuzzing only
+  samples the input space.
+- `sqrt`, `log2` and fixed-point `exp`/`ln` with proven error bounds.
