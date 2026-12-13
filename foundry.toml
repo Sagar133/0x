@@ -22,3 +22,6 @@ sepolia = "${SEPOLIA_RPC_URL}"
 [lint]
 # Multihop swaps are inherently "external calls / reverts in a loop".
 exclude_lints = ["calls-loop", "require-revert-in-loop"]
+
+[etherscan]
+sepolia = { key = "${ETHERSCAN_API_KEY}" }

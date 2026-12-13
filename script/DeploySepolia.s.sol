@@ -6,6 +6,12 @@ import {DemoSetup} from "./DemoSetup.sol";
 
 /// @notice Deploys the testnet demo and writes the addresses for the web UI.
 ///
+/// With a key in .env (PRIVATE_KEY, SEPOLIA_RPC_URL; Foundry loads .env automatically):
+///
+///   forge script script/DeploySepolia.s.sol --rpc-url sepolia --broadcast
+///
+/// Or with an encrypted keystore instead (leave PRIVATE_KEY out of .env):
+///
 ///   forge script script/DeploySepolia.s.sol --rpc-url sepolia --account deployer --broadcast
 ///
 /// Set DEPLOY_OUT to change where the addresses go (default: docs/deployments/sepolia.json).
@@ -13,7 +19,11 @@ contract DeploySepolia is Script, DemoSetup {
     function run() external returns (Demo memory d) {
         require(block.chainid == 11155111, "Sepolia only (or an anvil fork of it)");
 
-        vm.startBroadcast();
+        // A key from .env if there is one; otherwise whatever signer the CLI was given
+        // (--account, --ledger, --unlocked ...).
+        uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
+        if (key != 0) vm.startBroadcast(key);
+        else vm.startBroadcast();
         // Inside a broadcast, contracts created with `new` are sent by the broadcaster, so the
         // initial token supply and the LP position go to the deployer.
         (, address deployer,) = vm.readCallers();

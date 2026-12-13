@@ -101,17 +101,30 @@ step of the settlement.
 
 ### Deploy to Sepolia
 
-You need a wallet with a little Sepolia ETH (any Sepolia faucet). Import its key into an
-encrypted Foundry keystore once; `cast` prompts for the key and a password, so the key never
-lands in your shell history:
+The deploy script is [`script/DeploySepolia.s.sol`](script/DeploySepolia.s.sol); the setup it
+runs is in [`script/DemoSetup.sol`](script/DemoSetup.sol).
 
-```bash
-cast wallet import deployer --interactive
-forge script script/DeploySepolia.s.sol --rpc-url https://ethereum-sepolia-rpc.publicnode.com --account deployer --broadcast
-```
+1. Copy the example env file and fill it in (`.env` is gitignored):
 
-Then commit `docs/deployments/sepolia.json` and push. GitHub Pages serves `docs/`
-(Settings → Pages → Deploy from a branch → `main`, folder `/docs`).
+   ```bash
+   cp .env.example .env
+   ```
+
+   Set `PRIVATE_KEY` to the key of a **fresh wallet used only for testnets**, funded with a
+   little Sepolia ETH from any faucet. `SEPOLIA_RPC_URL` defaults to a public node.
+
+2. Deploy. Foundry loads `.env` automatically, and `sepolia` resolves to `SEPOLIA_RPC_URL`:
+
+   ```bash
+   forge script script/DeploySepolia.s.sol --rpc-url sepolia --broadcast
+   ```
+
+   Add `--verify` (with `ETHERSCAN_API_KEY` set) to publish the source on Etherscan.
+
+   To keep the key out of a plaintext file instead, leave `PRIVATE_KEY` empty, run
+   `cast wallet import deployer --interactive` once, and add `--account deployer`.
+
+3. Commit `docs/deployments/sepolia.json` and push. GitHub Pages serves `docs/` from `main`.
 
 ### Try it locally first (no wallet needed)
 
