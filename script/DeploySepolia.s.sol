@@ -42,6 +42,7 @@ contract DeploySepolia is Script, DemoSetup {
         string memory json = vm.serializeAddress(o, "permit2", 0x000000000022D473030F116dDEE9F6B43aC78BA3);
 
         string memory out = vm.envOr("DEPLOY_OUT", string("docs/deployments/sepolia.json"));
+        vm.createDir("docs/deployments", true); // git does not keep empty folders
         vm.writeJson(json, out);
 
         console.log("MiniSettler", address(d.settler));
