@@ -22,6 +22,14 @@ contract DeploySepolia is Script, DemoSetup {
         // A key from .env if there is one; otherwise whatever signer the CLI was given
         // (--account, --ledger, --unlocked ...).
         uint256 key = vm.envOr("PRIVATE_KEY", uint256(0));
+        if (key == 0) {
+            // Foundry's placeholder sender: no wallet was configured at all.
+            (, address sender,) = vm.readCallers();
+            require(
+                sender != 0x1804c8AB1F12E6bbf3894d4083f33e07309d1f38,
+                "No deployer: set PRIVATE_KEY in .env, or pass --account <keystore>"
+            );
+        }
         if (key != 0) vm.startBroadcast(key);
         else vm.startBroadcast();
         // Inside a broadcast, contracts created with `new` are sent by the broadcaster, so the
