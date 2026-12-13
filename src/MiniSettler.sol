@@ -32,8 +32,17 @@ contract MiniSettler {
 
     uint256 internal constant BPS = 10_000;
 
-    address internal constant UNIV3_FACTORY = 0x1F98431c8aD98523631AE4a59f267346ea31F984;
-    bytes32 internal constant UNIV3_INIT_HASH = 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54;
+    /// @dev Set once at deployment so one bytecode works on every chain. They pin which code a
+    ///      callback may come from, so they are immutable: changing them later would let an
+    ///      admin point the callback guard at any contract.
+    address internal immutable UNIV3_FACTORY;
+    bytes32 internal immutable UNIV3_INIT_HASH;
+
+    /// @dev Canonical UniswapV3 deployment (Ethereum mainnet).
+    address internal constant MAINNET_UNIV3_FACTORY = 0x1F98431c8aD98523631AE4a59f267346ea31F984;
+    /// @dev keccak256 of the UniswapV3Pool creation code. The same on every chain that runs the
+    ///      canonical pool bytecode, Sepolia included.
+    bytes32 internal constant UNIV3_POOL_INIT_HASH = 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54;
 
     // TickMath.MIN_SQRT_RATIO + 1 and TickMath.MAX_SQRT_RATIO - 1: "no price limit".
     uint160 internal constant MIN_SQRT_RATIO_PLUS_ONE = 4295128740;
@@ -67,6 +76,14 @@ contract MiniSettler {
         _payer = msg.sender;
         _;
         _payer = address(0);
+    }
+
+    error BadConfig();
+
+    constructor(address uniV3Factory, bytes32 uniV3InitHash) {
+        if (uniV3Factory == address(0) || uniV3Factory.code.length == 0 || uniV3InitHash == bytes32(0)) revert BadConfig();
+        UNIV3_FACTORY = uniV3Factory;
+        UNIV3_INIT_HASH = uniV3InitHash;
     }
 
     receive() external payable {}
@@ -214,7 +231,7 @@ contract MiniSettler {
     }
 
     /// @dev pool = address(keccak256(0xff ++ factory ++ keccak256(abi.encode(token0, token1, fee)) ++ initHash))
-    function _uniV3Pool(address tokenA, address tokenB, uint24 fee) internal pure returns (address) {
+    function _uniV3Pool(address tokenA, address tokenB, uint24 fee) internal view returns (address) {
         (address token0, address token1) = tokenA < tokenB ? (tokenA, tokenB) : (tokenB, tokenA);
         bytes32 salt = keccak256(abi.encode(token0, token1, fee));
         return address(uint160(uint256(keccak256(abi.encodePacked(hex"ff", UNIV3_FACTORY, salt, UNIV3_INIT_HASH)))));

@@ -35,7 +35,7 @@ contract MiniSettlerForkTest is Test {
 
     function setUp() public {
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("https://ethereum-rpc.publicnode.com")));
-        settler = new MiniSettler();
+        settler = new MiniSettler(0x1F98431c8aD98523631AE4a59f267346ea31F984, 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54);
         (taker, takerKey) = makeAddrAndKey("mini-settler taker");
         assertEq(taker.code.length, 0, "taker must be a plain EOA");
 
@@ -312,7 +312,11 @@ contract MiniSettlerForkTest is Test {
 }
 
 contract MiniSettlerHarness is MiniSettler {
-    function pool(address a, address b, uint24 fee) external pure returns (address) {
+    constructor()
+        MiniSettler(0x1F98431c8aD98523631AE4a59f267346ea31F984, 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54)
+    {}
+
+    function pool(address a, address b, uint24 fee) external view returns (address) {
         return _uniV3Pool(a, b, fee);
     }
 }

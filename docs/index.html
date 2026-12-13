@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MiniSettler · Sepolia demo</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>MiniSettler <span class="tag" id="network-tag">Sepolia</span></h1>
+    <p class="sub">A small settlement contract modeled on 0x Settler. You sign one Permit2 message; the settler swaps through a UniswapV3 pool and pulls your tokens only inside the pool's callback. No approval to the settler, ever.</p>
+  </header>
+
+  <main>
+    <section class="card" id="step-connect">
+      <h2><span class="n">1</span> Connect</h2>
+      <div class="row">
+        <button id="btn-connect">Connect wallet</button>
+        <span id="account" class="mono muted">Not connected</span>
+      </div>
+      <p class="hint" id="connect-hint">Needs a browser wallet on Sepolia and a little Sepolia ETH for gas. Get some from any Sepolia faucet.</p>
+    </section>
+
+    <section class="card" id="step-faucet">
+      <h2><span class="n">2</span> Get test tokens</h2>
+      <table class="balances">
+        <thead><tr><th>Token</th><th>Your balance</th><th>Approved to Permit2</th><th></th></tr></thead>
+        <tbody>
+          <tr data-token="tUSD"><td>tUSD</td><td class="bal mono">–</td><td class="appr">–</td><td><button class="small" data-faucet="tUSD">Faucet +10,000</button></td></tr>
+          <tr data-token="tETH"><td>tETH</td><td class="bal mono">–</td><td class="appr">–</td><td><button class="small" data-faucet="tETH">Faucet +5</button></td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card" id="step-swap">
+      <h2><span class="n">3</span> Swap through MiniSettler</h2>
+      <div class="swap">
+        <label>Sell
+          <div class="row">
+            <input id="amount" type="text" inputmode="decimal" value="100">
+            <select id="sell"><option>tUSD</option><option>tETH</option></select>
+          </div>
+        </label>
+        <button id="btn-flip" class="ghost" title="Flip direction">⇅</button>
+        <label>Receive (quote)
+          <div class="row">
+            <output id="quote" class="mono">–</output>
+            <span id="buy">tETH</span>
+          </div>
+        </label>
+        <label>Max slippage
+          <div class="row">
+            <input id="slippage" type="text" inputmode="decimal" value="1" class="narrow"> %
+            <span class="muted" id="min-out"></span>
+          </div>
+        </label>
+      </div>
+      <div class="row actions">
+        <button id="btn-approve" disabled>Approve Permit2 (one time)</button>
+        <button id="btn-swap" disabled>Sign &amp; swap</button>
+      </div>
+      <ol class="progress" id="progress"></ol>
+    </section>
+
+    <section class="card">
+      <h2>What happens when you swap</h2>
+      <ol class="explain">
+        <li><b>You sign</b> a Permit2 <code>PermitTransferFrom</code>: this token, this amount, spender = MiniSettler, a random one-time nonce, a 30-minute deadline. Signing is free; nothing moves yet.</li>
+        <li><b>You send</b> <code>execute(slippage, [UNISWAPV3_VIP(...)])</code>. The settler stores you as the payer in transient storage, which also blocks reentry.</li>
+        <li>The settler <b>derives the pool address</b> with CREATE2 from the Uniswap factory, records it as the only address allowed to call back, and calls <code>pool.swap</code>.</li>
+        <li>The pool sends the output tokens and <b>calls back</b> into the settler's <code>fallback</code>. The settler checks the caller and selector, clears the slot so it can't be reused, and asks Permit2 to move your tokens <b>straight from your wallet to the pool</b>.</li>
+        <li><code>_settle</code> checks the settler's own balance against your minimum and forwards it to you. If anything is short, the whole transaction reverts.</li>
+      </ol>
+      <details>
+        <summary>Last transaction's calldata</summary>
+        <pre id="calldata" class="mono">Nothing yet.</pre>
+      </details>
+    </section>
+
+    <section class="card">
+      <h2>Contracts</h2>
+      <dl id="contracts" class="contracts"></dl>
+    </section>
+  </main>
+
+  <footer>
+    Source: <a href="https://github.com/Sagar133/0x">github.com/Sagar133/0x</a> · Test tokens only, no value.
+  </footer>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

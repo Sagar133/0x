@@ -7,6 +7,8 @@ architecture of [0x Settler](https://github.com/0xProject/0x-settler).
 - `test/MiniSettler.fork.t.sol`: end-to-end tests against live Ethereum mainnet (real Permit2,
   real UniswapV3 pools, no mocks)
 - `src/math/MulDiv.sol`: full-precision `x * y / d` with explicit rounding (see below)
+- `docs/`: a static web UI for trying MiniSettler on Sepolia, served by GitHub Pages
+  (see [Live demo on Sepolia](#live-demo-on-sepolia))
 - `notes/0x-settler-prep-guide.md`: an in-depth breakdown of 0x Settler's architecture, threat
   model and numerical code
 
@@ -75,6 +77,56 @@ Each of these is a natural next step.
 The classic test key `0xA11CE` maps to an address that now has an **EIP-7702 delegation**
 on mainnet. Permit2 therefore checked its signatures with ERC-1271 and rejected them. The
 fork tests use a fresh key and assert that the taker has no code.
+
+## Live demo on Sepolia
+
+MiniSettler takes the UniswapV3 factory and pool init code hash as **immutable constructor
+arguments**, so the same bytecode runs on mainnet and Sepolia. On Sepolia there is no
+dependable liquidity, so the demo brings its own:
+
+- `src/testnet/TestToken.sol`: two ERC-20s, **tUSD** and **tETH**, with a public `faucet()`
+- `script/DemoSetup.sol`: creates a tUSD/tETH 0.3% pool on Sepolia's canonical UniswapV3
+  factory at 1 tETH = 2,000 tUSD, adds full-range liquidity, and deploys MiniSettler
+- `script/DeploySepolia.s.sol`: runs that setup and writes the addresses to
+  `docs/deployments/sepolia.json`, which the UI reads
+- `test/MiniSettler.sepolia.t.sol`: runs the same setup on a Sepolia fork, then does exactly
+  what the UI does (faucet, approve Permit2, sign, swap both ways), and checks that the pool
+  matches the factory and that the QuoterV2 quote equals the executed amount
+
+The UI (`docs/index.html`, `docs/app.js`) is plain HTML and ES modules with
+[viem](https://viem.sh) from a CDN: no build step. It connects a browser wallet, hands out test
+tokens, quotes through QuoterV2, has you sign a Permit2 `PermitTransferFrom`, and sends
+`execute(slippage, [UNISWAPV3_VIP(...)])`. It shows the calldata it sent and explains each
+step of the settlement.
+
+### Deploy to Sepolia
+
+You need a wallet with a little Sepolia ETH (any Sepolia faucet). Import its key into an
+encrypted Foundry keystore once; `cast` prompts for the key and a password, so the key never
+lands in your shell history:
+
+```bash
+cast wallet import deployer --interactive
+forge script script/DeploySepolia.s.sol --rpc-url https://ethereum-sepolia-rpc.publicnode.com --account deployer --broadcast
+```
+
+Then commit `docs/deployments/sepolia.json` and push. GitHub Pages serves `docs/`
+(Settings → Pages → Deploy from a branch → `main`, folder `/docs`).
+
+### Try it locally first (no wallet needed)
+
+```bash
+anvil --fork-url https://ethereum-sepolia-rpc.publicnode.com
+./script/local-demo.sh        # in a second terminal
+```
+
+Open <http://localhost:8000/?local>. `?local` talks to anvil and uses its unlocked dev
+account, so you can click through faucet → approve → sign & swap without a wallet.
+
+The anvil dev accounts also have EIP-7702 delegations **on Sepolia**, so on a fork Permit2
+would check their signatures with ERC-1271 and reject them (the same lesson as below). The
+script clears that code on the fork with `anvil_setCode`. If your own wallet is a 7702 smart
+account, the UI warns you that Permit2 will go through ERC-1271.
 
 ## MulDiv
 
