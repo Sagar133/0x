@@ -153,24 +153,94 @@ function renderContracts() {
   ).join('');
 }
 
-async function connect() {
-  if (LOCAL) {
-    state.account = LOCAL_ACCOUNT;
-    state.wallet = createWalletClient({ account: LOCAL_ACCOUNT, chain, transport: http(LOCAL_RPC) });
-  } else {
-    if (!window.ethereum) { toast('No browser wallet found. Install MetaMask or similar.'); return; }
-    const [account] = await window.ethereum.request({ method: 'eth_requestAccounts' });
-    try {
-      await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0xaa36a7' }] });
-    } catch (e) {
-      toast('Switch your wallet to Sepolia and try again.');
-      return;
+// ------------------------------------------------------------------------------- wallets
+//
+// EIP-6963: every installed wallet announces its own provider, so the page talks to the one
+// you pick. Relying on the shared `window.ethereum` breaks when several wallet extensions are
+// installed: they overwrite or proxy it, and the proxy's "which wallet?" prompt can fail.
+
+const wallets = new Map(); // uuid -> { info, provider }
+
+window.addEventListener('eip6963:announceProvider', (e) => {
+  const { info, provider } = e.detail ?? {};
+  if (!info?.uuid || !provider?.request || wallets.has(info.uuid)) return;
+  wallets.set(info.uuid, { info, provider });
+  if (!$('#wallet-picker').hidden) renderPicker();
+});
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+
+const SEPOLIA_HEX = '0xaa36a7';
+
+function walletError(e) {
+  const code = e?.code ?? e?.data?.originalError?.code;
+  if (code === 4001) return 'You rejected the request in your wallet.';
+  if (code === -32002) return 'Your wallet already has a request open. Open the extension to answer it.';
+  const msg = e?.shortMessage ?? e?.message ?? 'Wallet error';
+  return `${msg}. Try another wallet from the list, or turn off other wallet extensions.`;
+}
+
+function renderPicker() {
+  const box = $('#wallet-picker');
+  box.innerHTML = '';
+  for (const { info, provider } of wallets.values()) {
+    const b = document.createElement('button');
+    b.className = 'wallet';
+    if (typeof info.icon === 'string' && info.icon.startsWith('data:image/')) {
+      const img = document.createElement('img');
+      img.src = info.icon;
+      img.alt = '';
+      b.appendChild(img);
     }
-    state.account = account;
-    state.wallet = createWalletClient({ account, chain, transport: custom(window.ethereum) });
-    window.ethereum.on?.('accountsChanged', () => location.reload());
-    window.ethereum.on?.('chainChanged', () => location.reload());
+    b.appendChild(document.createTextNode(info.name ?? 'Wallet'));
+    b.onclick = () => connectWith(provider).catch((e) => toast(walletError(e)));
+    box.appendChild(b);
   }
+  box.hidden = false;
+}
+
+async function ensureSepolia(provider) {
+  if ((await provider.request({ method: 'eth_chainId' })) === SEPOLIA_HEX) return;
+  try {
+    await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: SEPOLIA_HEX }] });
+  } catch (e) {
+    const code = e?.code ?? e?.data?.originalError?.code;
+    if (code !== 4902) throw e;
+    // The wallet does not know Sepolia yet: add it, which also switches to it.
+    await provider.request({
+      method: 'wallet_addEthereumChain',
+      params: [{
+        chainId: SEPOLIA_HEX,
+        chainName: 'Sepolia',
+        nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
+        rpcUrls: ['https://ethereum-sepolia-rpc.publicnode.com'],
+        blockExplorerUrls: [EXPLORER],
+      }],
+    });
+  }
+}
+
+async function connect() {
+  if (LOCAL) return connected(LOCAL_ACCOUNT, createWalletClient({ account: LOCAL_ACCOUNT, chain, transport: http(LOCAL_RPC) }));
+  if (wallets.size === 1) return connectWith([...wallets.values()][0].provider);
+  if (wallets.size > 1) { renderPicker(); toast('Pick a wallet'); return; }
+  // Older wallets that do not support EIP-6963.
+  if (window.ethereum?.request) return connectWith(window.ethereum);
+  toast('No browser wallet found. Install MetaMask or another EVM wallet.');
+}
+
+async function connectWith(provider) {
+  const [account] = await provider.request({ method: 'eth_requestAccounts' });
+  if (!account) throw new Error('The wallet returned no account.');
+  await ensureSepolia(provider);
+  provider.on?.('accountsChanged', () => location.reload());
+  provider.on?.('chainChanged', () => location.reload());
+  $('#wallet-picker').hidden = true;
+  return connected(account, createWalletClient({ account, chain, transport: custom(provider) }));
+}
+
+async function connected(account, wallet) {
+  state.account = account;
+  state.wallet = wallet;
   $('#account').textContent = state.account;
   $('#btn-connect').textContent = 'Connected';
   $('#btn-connect').disabled = true;
@@ -361,7 +431,7 @@ async function main() {
   state.pub = createPublicClient({ chain, transport: http(LOCAL ? LOCAL_RPC : undefined), pollingInterval: LOCAL ? 500 : 4_000 });
   renderContracts();
 
-  $('#btn-connect').onclick = () => connect().catch((e) => toast(explain(e)));
+  $('#btn-connect').onclick = () => connect().catch((e) => toast(walletError(e)));
   $('#btn-approve').onclick = approve;
   $('#btn-swap').onclick = swap;
   document.querySelectorAll('[data-faucet]').forEach((b) => { b.onclick = () => state.account ? faucet(b.dataset.faucet) : toast('Connect first'); });

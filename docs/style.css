@@ -97,3 +97,9 @@ footer { color: var(--muted); font-size: 13px; padding: 8px 16px 40px; }
   font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw;
 }
 #toast.show { opacity: 1; }
+.picker { margin-top: 12px; }
+button.wallet {
+  display: inline-flex; align-items: center; gap: 8px;
+  background: var(--bg); color: var(--text); border-color: var(--line);
+}
+button.wallet img { width: 20px; height: 20px; border-radius: 4px; }
