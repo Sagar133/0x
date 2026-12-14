@@ -12,6 +12,7 @@ import {
   encodePacked, parseUnits, formatUnits, maxUint256, BaseError, ContractFunctionRevertedError,
 } from 'https://esm.sh/viem@2.21.54';
 import { sepolia } from 'https://esm.sh/viem@2.21.54/chains';
+import { initActivity, refreshActivity } from './activity.js';
 
 const LOCAL = new URLSearchParams(location.search).has('local');
 const LOCAL_RPC = 'http://127.0.0.1:8545';
@@ -250,6 +251,15 @@ async function connected(account, wallet) {
     $('#connect-hint').textContent =
       'This account has code (an EIP-7702 delegation or a smart account). Permit2 will verify your signature with ERC-1271 through that code, which works only if it supports it.';
   }
+  initActivity({
+    pub: state.pub, dep: state.dep, account: state.account, local: LOCAL, explorer: EXPLORER,
+    onRevoke: (sym) => {
+      progress.reset();
+      return guarded(() => send(`Revoke Permit2's ${sym} allowance`, {
+        address: addr(sym), abi: erc20Abi, functionName: 'approve', args: [state.dep.permit2, 0n],
+      }));
+    },
+  });
   await refresh();
 }
 
@@ -265,6 +275,8 @@ async function refresh() {
     row.querySelector('.appr').innerHTML = allowance > 0n ? '<span class="yes">yes</span>' : 'no';
     state[sym] = { bal, allowance };
   }
+  // History and allowances load in the background; they must not hold up the buttons.
+  refreshActivity().catch(console.error);
   await updateQuote();
 }
 

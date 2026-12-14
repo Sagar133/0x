@@ -16,7 +16,8 @@ DEV=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 # check signatures with ERC-1271 instead of ecrecover. Clear it on the fork only.
 cast rpc anvil_setCode "$DEV" 0x --rpc-url "$RPC" >/dev/null
 
-DEPLOY_OUT=docs/deployments/local.json forge script script/DeploySepolia.s.sol \
+# PRIVATE_KEY=0 overrides any key in .env: locally, always sign as the unlocked dev account.
+PRIVATE_KEY=0 DEPLOY_OUT=docs/deployments/local.json forge script script/DeploySepolia.s.sol \
   --rpc-url "$RPC" --unlocked --sender "$DEV" --broadcast --start-fresh
 
 echo

@@ -70,6 +70,36 @@
       <ol class="progress" id="progress"></ol>
     </section>
 
+    <section class="card" id="step-activity">
+      <h2><span class="n">4</span> Your activity</h2>
+      <p class="muted" id="activity-empty">Connect to see your transactions and who can move your tokens.</p>
+      <div id="activity-body" hidden>
+        <h3>Who can move your tokens right now</h3>
+        <div class="table-wrap">
+          <table class="data allowances">
+            <thead><tr>
+              <th>Token</th>
+              <th>Permit2<div class="muted small">your ERC-20 approval</div></th>
+              <th>MiniSettler<div class="muted small">ERC-20 approval</div></th>
+              <th>MiniSettler<div class="muted small">Permit2 allowance mode</div></th>
+              <th>Pool<div class="muted small">ERC-20 approval</div></th>
+              <th>Held by MiniSettler</th>
+            </tr></thead>
+            <tbody id="allowances-body"><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="small">Only Permit2 should have an allowance. Permit2 moves tokens only with a fresh signature from you naming the spender, amount and deadline, and each signature works once. MiniSettler has no allowance and holds nothing between transactions. To shut the door completely, <b>Revoke</b> sets the Permit2 approval to zero.</p>
+
+        <div class="row history-head">
+          <h3>Transactions</h3>
+          <button class="small ghost" id="btn-history-refresh">Rescan</button>
+        </div>
+        <p class="muted small" id="history-status"></p>
+        <div id="history"></div>
+        <p class="muted small" id="activity-etherscan"></p>
+      </div>
+    </section>
+
     <section class="card">
       <h2>What happens when you swap</h2>
       <ol class="explain">
