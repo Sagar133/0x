@@ -5,14 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MiniSettler · Sepolia demo</title>
   <link rel="stylesheet" href="style.css">
+  <script src="tabs.js" defer></script>
 </head>
 <body>
   <header>
     <h1>MiniSettler <span class="tag" id="network-tag">Sepolia</span></h1>
     <p class="sub">A small settlement contract modeled on 0x Settler. You sign one Permit2 message; the settler swaps through a UniswapV3 pool and pulls your tokens only inside the pool's callback. No approval to the settler, ever.</p>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <a role="tab" href="#demo" id="tab-btn-demo" aria-controls="tab-demo">Try it</a>
+      <a role="tab" href="#how" id="tab-btn-how" aria-controls="tab-how">How it works</a>
+      <a role="tab" href="#gas" id="tab-btn-gas" aria-controls="tab-gas">Gas &amp; assembly</a>
+    </nav>
   </header>
 
-  <main>
+  <main id="tab-demo" role="tabpanel" aria-labelledby="tab-btn-demo" class="tab">
     <section class="card" id="step-connect">
       <h2><span class="n">1</span> Connect</h2>
       <div class="row">
@@ -85,11 +91,380 @@
     </section>
   </main>
 
+  <main id="tab-how" role="tabpanel" aria-labelledby="tab-btn-how" class="tab prose" hidden>
+    <nav class="toc card" aria-label="On this page">
+      <b>On this page</b>
+      <ol>
+        <li><a href="#how" data-jump="h-big">The big picture</a></li>
+        <li><a href="#how" data-jump="h-permit2">Permit2: what it does</a></li>
+        <li><a href="#how" data-jump="h-use">Using Permit2 in your own contracts</a></li>
+        <li><a href="#how" data-jump="h-flow">The full swap, step by step</a></li>
+        <li><a href="#how" data-jump="h-funcs">Every function in MiniSettler</a></li>
+        <li><a href="#how" data-jump="h-threats">Attacks and the defenses against them</a></li>
+        <li><a href="#how" data-jump="h-0x">How the real 0x Settler goes further</a></li>
+      </ol>
+    </nav>
+
+    <section class="card" id="h-big">
+      <h2>1. The big picture</h2>
+      <p>A DEX aggregator finds the best route for a trade and executes it. The old way: you <code>approve</code> the aggregator's contract to spend your tokens, often for an unlimited amount, and that approval stays forever. If the contract is ever exploited, every wallet that approved it can be drained. That has happened to several aggregators.</p>
+      <p><b>Settler is built so that this cannot happen.</b> Three rules:</p>
+      <ul>
+        <li><b>No standing approvals to the settler.</b> You approve <i>Permit2</i> once per token. For each trade you sign a message that lets the settler move <i>this</i> amount of <i>this</i> token, once, before a deadline.</li>
+        <li><b>No funds at rest.</b> The settler holds nothing between transactions, so there is nothing to steal from it.</li>
+        <li><b>Immutable.</b> No admin, no upgrades, no pause switch inside the contract. A bug is fixed by deploying a new settler; 0x retires the old one by removing it from its registry.</li>
+      </ul>
+      <p>MiniSettler is a small, readable version of the same design: about 360 lines instead of tens of thousands, one DEX (UniswapV3), the same security model.</p>
+    </section>
+
+    <section class="card" id="h-permit2">
+      <h2>2. Permit2: what it does</h2>
+      <p><a href="https://github.com/Uniswap/permit2" target="_blank" rel="noopener">Permit2</a> is a contract by Uniswap, deployed at the same address on every major chain: <code>0x000000000022D473030F116dDEE9F6B43aC78BA3</code>. It adds signature-based approvals to <i>every</i> ERC-20, including old tokens that have no <code>permit</code> function of their own.</p>
+
+      <h3>How it works</h3>
+      <ol>
+        <li><b>One approval, once per token:</b> <code>token.approve(Permit2, max)</code>. This is the only on-chain approval you ever make, and it is to Permit2, which is immutable, has no admin, and only moves tokens with your signature.</li>
+        <li><b>A signature per use.</b> To let a contract spend, you sign an EIP-712 typed message. Your wallet shows it as readable fields, not hex.</li>
+        <li><b>The spender redeems it.</b> The contract calls Permit2 with your signature. Permit2 checks it and moves your tokens with <code>transferFrom</code>, using the approval from step 1.</li>
+      </ol>
+
+      <h3>Two modes</h3>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th></th><th>SignatureTransfer (used here)</th><th>AllowanceTransfer</th></tr></thead>
+        <tbody>
+          <tr><th>What you sign</th><td>One transfer: token, amount, spender, nonce, deadline</td><td>An allowance: token, amount, spender, expiration, nonce</td></tr>
+          <tr><th>Lifetime</th><td>Used once, then dead</td><td>Lasts until it expires or is used up</td></tr>
+          <tr><th>Nonces</th><td>Unordered bitmap: any unused number works</td><td>Ordered counter per (owner, token, spender)</td></tr>
+          <tr><th>Best for</th><td>One-off actions such as a swap</td><td>Repeated pulls such as subscriptions or a router you use daily</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>The message you sign</h3>
+<pre class="code">PermitTransferFrom {
+  permitted: TokenPermissions { token, amount },  // what may move, at most
+  spender,                                         // who may redeem it: MiniSettler
+  nonce,                                           // one-time number
+  deadline                                         // unix time after which it is void
+}
+domain = { name: "Permit2", chainId, verifyingContract: Permit2 }</pre>
+      <ul>
+        <li><b>spender is not passed in by the caller.</b> Permit2 rebuilds the message with <code>msg.sender</code> as the spender, so only the contract you signed for can redeem it. A signature for MiniSettler is useless to anyone else.</li>
+        <li><b>chainId and verifyingContract</b> in the domain stop the same signature from working on another chain or another contract.</li>
+        <li><b>The nonce bitmap.</b> Permit2 stores 256 nonces per storage word: word = <code>nonce &gt;&gt; 8</code>, bit = <code>nonce &amp; 0xff</code>. Redeeming flips that bit; a second use reverts with <code>InvalidNonce()</code>. The page picks a random nonce, so signatures never collide. The first use of a word writes a zero slot, which costs about 20,000 gas more (see the gas tab).</li>
+        <li><b>amount is a maximum.</b> The spender asks for <code>requestedAmount</code>; Permit2 reverts with <code>InvalidAmount</code> if it is more than you signed.</li>
+        <li><b>Who checks the signature.</b> For a normal wallet, <code>ecrecover</code>. If your address has code (a smart account, or an EIP-7702 delegated wallet), Permit2 asks that code via ERC-1271 <code>isValidSignature</code> instead.</li>
+      </ul>
+
+      <h3>Witnesses: signing for more than a transfer</h3>
+      <p><code>permitWitnessTransferFrom</code> lets the signature also cover extra data, a <i>witness</i>, such as "and the output must be at least 0.5 ETH, sent to me". 0x uses this for gasless trades and intents: a relayer submits your transaction, but cannot change what you agreed to, because the trade terms are inside your signature. MiniSettler does not need it: you send the transaction yourself, so the terms are in your own call.</p>
+
+      <h3>The risk to know about</h3>
+      <p>Because a signature can move tokens, a phishing site that gets you to sign a Permit2 message can drain that token. Always read the spender, token and amount in the wallet prompt. Good wallets show these fields clearly for Permit2.</p>
+    </section>
+
+    <section class="card" id="h-use">
+      <h2>3. Using Permit2 in your own contracts</h2>
+      <p>Any contract that needs to pull tokens from a user can accept a Permit2 signature instead of requiring an approval to itself. A minimal example, a payment contract:</p>
+<pre class="code">import {ISignatureTransfer} from "permit2/src/interfaces/ISignatureTransfer.sol";
+
+contract PayWithPermit2 {
+    ISignatureTransfer constant PERMIT2 =
+        ISignatureTransfer(0x000000000022D473030F116dDEE9F6B43aC78BA3);
+    address public immutable merchant;
+
+    constructor(address merchant_) { merchant = merchant_; }
+
+    function pay(ISignatureTransfer.PermitTransferFrom calldata permit, bytes calldata sig) external {
+        PERMIT2.permitTransferFrom(
+            permit,
+            ISignatureTransfer.SignatureTransferDetails({
+                to: merchant,
+                requestedAmount: permit.permitted.amount
+            }),
+            msg.sender, // owner: whoever calls must be whoever signed
+            sig
+        );
+    }
+}</pre>
+      <p>Points that matter, and that people get wrong:</p>
+      <ul>
+        <li><b>Pass <code>msg.sender</code> as the owner</b>, never an address from the arguments. Otherwise anyone who sees a signature in the mempool can submit it and choose where the money goes. MiniSettler does this with the <code>_payer</code> slot.</li>
+        <li><b>Never let users make your contract call Permit2 with arbitrary data.</b> Your contract is the spender of every signature made out to it. A generic "call any address" feature must block Permit2 as a target (MiniSettler's <code>BASIC</code> action does).</li>
+        <li><b>Bind the deal to the signature</b> with a witness if someone other than the signer submits the transaction.</li>
+      </ul>
+      <p>In the frontend, signing is one wallet call. This page does it with viem:</p>
+<pre class="code">const sig = await wallet.signTypedData({
+  domain: { name: 'Permit2', chainId, verifyingContract: PERMIT2 },
+  types: {
+    PermitTransferFrom: [
+      { name: 'permitted', type: 'TokenPermissions' },
+      { name: 'spender', type: 'address' },
+      { name: 'nonce', type: 'uint256' },
+      { name: 'deadline', type: 'uint256' },
+    ],
+    TokenPermissions: [
+      { name: 'token', type: 'address' },
+      { name: 'amount', type: 'uint256' },
+    ],
+  },
+  primaryType: 'PermitTransferFrom',
+  message: { permitted: { token, amount }, spender: SETTLER, nonce, deadline },
+});</pre>
+      <p>Other common uses: subscriptions and recurring payments (AllowanceTransfer), batch payouts (<code>permitTransferFrom</code> with arrays), order books and RFQ (the maker's order is the witness), and gasless flows where a relayer pays gas.</p>
+    </section>
+
+    <section class="card" id="h-flow">
+      <h2>4. The full swap, step by step</h2>
+      <p>What happens when you click <b>Sign &amp; swap</b> to sell tUSD for tETH. Solid arrows are calls; dashed arrows are returns or token movements.</p>
+      <div class="diagram" role="img" aria-label="Sequence diagram of a MiniSettler swap">
+        <svg viewBox="0 0 760 600" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" class="ah"/>
+            </marker>
+          </defs>
+          <g class="actors">
+            <rect x="20" y="12" width="110" height="34" rx="6"/><text x="75" y="34">You (wallet)</text>
+            <rect x="175" y="12" width="110" height="34" rx="6"/><text x="230" y="34">MiniSettler</text>
+            <rect x="335" y="12" width="110" height="34" rx="6"/><text x="390" y="34">Uniswap pool</text>
+            <rect x="490" y="12" width="110" height="34" rx="6"/><text x="545" y="34">Permit2</text>
+            <rect x="635" y="12" width="110" height="34" rx="6"/><text x="690" y="34">tUSD / tETH</text>
+          </g>
+          <g class="lifelines">
+            <line x1="75" y1="46" x2="75" y2="585"/><line x1="230" y1="46" x2="230" y2="585"/>
+            <line x1="390" y1="46" x2="390" y2="585"/><line x1="545" y1="46" x2="545" y2="585"/>
+            <line x1="690" y1="46" x2="690" y2="585"/>
+          </g>
+          <g class="msgs">
+            <rect class="note" x="20" y="64" width="250" height="34" rx="5"/>
+            <text class="nt" x="30" y="79">1  Sign the Permit2 message</text>
+            <text class="nt sub" x="30" y="93">off-chain, free, nothing moves</text>
+
+            <line x1="75" y1="128" x2="226" y2="128" marker-end="url(#ah)"/>
+            <text x="152" y="121">2  execute(slippage, [VIP])</text>
+
+            <rect class="note" x="160" y="146" width="290" height="48" rx="5"/>
+            <text class="nt" x="170" y="161">3  payer = you (also the reentry lock)</text>
+            <text class="nt" x="170" y="175">pool = CREATE2(factory, tokens, fee)</text>
+            <text class="nt" x="170" y="189">only that pool may call back, once</text>
+
+            <line x1="230" y1="226" x2="386" y2="226" marker-end="url(#ah)"/>
+            <text x="308" y="219">4  swap(to=settler, 100 tUSD)</text>
+
+            <line class="dash" x1="390" y1="268" x2="686" y2="268" marker-end="url(#ah)"/>
+            <text x="540" y="261">5  pool sends tETH to settler first</text>
+
+            <line x1="390" y1="310" x2="234" y2="310" marker-end="url(#ah)"/>
+            <text x="310" y="303">6  callback → fallback</text>
+
+            <line x1="230" y1="352" x2="541" y2="352" marker-end="url(#ah)"/>
+            <text x="386" y="345">7  permitTransferFrom(to=pool, owner=you)</text>
+
+            <line class="dash" x1="545" y1="394" x2="686" y2="394" marker-end="url(#ah)"/>
+            <text x="616" y="387">8  tUSD you → pool</text>
+
+            <line class="dash" x1="390" y1="436" x2="234" y2="436" marker-end="url(#ah)"/>
+            <text x="310" y="429">9  paid? return deltas</text>
+
+            <line class="dash" x1="230" y1="490" x2="686" y2="490" marker-end="url(#ah)"/>
+            <text x="458" y="476">10  _settle: settler balance ≥ min</text>
+            <text x="458" y="506" class="sub">then tETH settler → you</text>
+
+            <line class="dash" x1="230" y1="550" x2="79" y2="550" marker-end="url(#ah)"/>
+            <text x="152" y="543">11  amountOut</text>
+          </g>
+        </svg>
+      </div>
+      <ol class="steps">
+        <li><b>Sign.</b> Your wallet signs <code>PermitTransferFrom</code>: tUSD, 100, spender MiniSettler, a random nonce, a 30-minute deadline.</li>
+        <li><b>Execute.</b> You call <code>execute(slippage, actions)</code> with one action, <code>UNISWAPV3_VIP</code>, which carries the permit, your signature and the path <code>tUSD | 3000 | tETH</code>.</li>
+        <li><b>Prepare.</b> The <code>takerSubmitted</code> modifier stores you in the transient <code>_payer</code> slot; a second <code>execute</code> inside this one reverts. The settler computes the pool's address itself from the factory and the init code hash. It never trusts a pool address from the caller. It stores that address and the callback selector in transient slots.</li>
+        <li><b>Swap.</b> The settler calls <code>pool.swap</code>. Its <code>data</code> argument says "pay from the taker's wallet through Permit2".</li>
+        <li><b>Output first.</b> UniswapV3 is "optimistic": it sends the output tokens before it is paid.</li>
+        <li><b>Callback.</b> The pool calls <code>uniswapV3SwapCallback</code> on the settler. The settler has no such function, so <code>fallback</code> runs: caller and selector must match the stored pair. The slots are cleared before anything else, so the callback cannot be repeated.</li>
+        <li><b>Pay through Permit2.</b> The settler calls <code>permitTransferFrom</code> with <code>to = pool</code> and <code>owner = _payer</code>.</li>
+        <li><b>No custody.</b> Permit2 moves tUSD straight from your wallet to the pool. It never passes through the settler.</li>
+        <li><b>Pool checks.</b> The pool checks its balance went up by what it is owed, or the whole swap reverts. It returns the two amounts.</li>
+        <li><b>Settle.</b> <code>_settle</code> reads the settler's own tETH balance, compares it to your minimum (your slippage limit), and sends all of it to you.</li>
+        <li><b>Done.</b> The transient slots reset at the end of the transaction. The settler again holds nothing.</li>
+      </ol>
+      <p>If any step fails, the whole transaction reverts: you keep your tUSD, and the signature's nonce is not used, so the signature stays valid until its deadline.</p>
+    </section>
+
+    <section class="card" id="h-funcs">
+      <h2>5. Every function in MiniSettler</h2>
+      <p>Source: <a href="https://github.com/Sagar133/0x/blob/main/src/MiniSettler.sol" target="_blank" rel="noopener">src/MiniSettler.sol</a>.</p>
+
+      <h3>Setup</h3>
+      <dl class="fn">
+        <dt><code>constructor(uniV3Factory, uniV3InitHash)</code></dt>
+        <dd>Stores the UniswapV3 factory and pool init code hash as <i>immutables</i>, baked into the bytecode. That makes one contract work on mainnet and Sepolia, and no one can ever repoint it. It reverts if the factory has no code.</dd>
+        <dt><code>modifier takerSubmitted</code></dt>
+        <dd>Saves <code>msg.sender</code> in transient <code>_payer</code> for the length of the call, and reverts with <code>ReentrantExecute</code> if it is already set. One slot does two jobs: it says who pays, and it is the reentrancy lock. Transient storage (EIP-1153) costs 100 gas per access and clears itself after the transaction.</dd>
+      </dl>
+
+      <h3>Entry and dispatch</h3>
+      <dl class="fn">
+        <dt><code>execute(Slippage, bytes[] actions)</code></dt>
+        <dd>The only entry point. Runs each action in order, then <code>_settle</code>. Composing small actions is how one transaction can split a trade across pools or chain venues.</dd>
+        <dt><code>_dispatch(i, action)</code></dt>
+        <dd>Reads the first 4 bytes of each action as a selector from <code>IMiniSettlerActions</code> and ABI-decodes the rest. Unknown selectors revert with <code>ActionInvalid</code>. Actions that spend a Permit2 signature are only allowed at index 0 (<code>PermitOnlyFirst</code>), so there is at most one signature per transaction.</dd>
+      </dl>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>Action</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>TRANSFER_FROM</code></td><td>Pulls your tokens with a Permit2 signature into the settler (or to a pool). Used when the trade is split, so later actions can sell from the settler's balance.</td></tr>
+          <tr><td><code>UNISWAPV3_VIP</code></td><td>The cheapest path: the first pool is paid straight from your wallet inside its callback. Used by this page.</td></tr>
+          <tr><td><code>UNISWAPV3</code></td><td>Sells <code>bps</code> (out of 10,000) of the settler's current balance along a path. For splits: 60% through one pool, then the rest through another.</td></tr>
+          <tr><td><code>BASIC</code></td><td>Calls any other contract, writing the sell amount into the calldata at <code>offset</code>. Lets the settler reach venues it has no special code for.</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>UniswapV3</h3>
+      <dl class="fn">
+        <dt><code>_uniV3Swap(recipient, path, amountIn, payment, minBuyAmount)</code></dt>
+        <dd>Walks a packed path one hop at a time. Each hop's output becomes the next hop's input; intermediate tokens stay in the settler, and the last hop pays <code>recipient</code>. <code>zeroForOne</code> comes from comparing the two token addresses. The price limit is set to "none", because slippage is checked on the final amount instead.</dd>
+        <dt><code>_hopAt(path, h)</code> <span class="pill">assembly</span></dt>
+        <dd>Reads hop <code>h</code> straight from memory. The path is packed with no padding:
+<pre class="code">| tokenIn 20 bytes | fee 3 bytes | tokenOut 20 bytes | fee 3 | token 20 | ...
+  hop h starts at byte h * 23</pre>
+        Three <code>mload</code>s and shifts instead of copying bytes; the gas tab shows the difference.</dd>
+        <dt><code>_uniV3Pool(tokenA, tokenB, fee)</code></dt>
+        <dd>Computes the pool's address the way the EVM's CREATE2 does: <code>keccak256(0xff ++ factory ++ keccak256(token0, token1, fee) ++ initHash)</code>. If an address passes this check, it was deployed by the real factory with the real pool code. This is what makes the callback check below meaningful.</dd>
+        <dt><code>_setOperatorAndCall(target, data, selector)</code></dt>
+        <dd>Stores "the only call I will accept is <code>selector</code> from <code>target</code>" in two transient slots, then calls <code>target</code>. After the call it checks the slot was used: if the callback never came (for example the pool does not exist yet, and calling an empty address "succeeds"), it reverts with <code>CallbackNotSpent</code>.</dd>
+        <dt><code>fallback</code></dt>
+        <dd>The only way in for callbacks. The settler has no public <code>uniswapV3SwapCallback</code> function an attacker could call. If the caller or selector does not match the stored pair, it reverts with <code>InvalidCallback</code>. It clears the pair <i>before</i> paying, so one swap gets exactly one payment.</dd>
+        <dt><code>_uniV3SwapCallback(amount0Delta, amount1Delta, data)</code></dt>
+        <dd>Pays the pool whichever delta is positive. The <code>data</code> the settler itself passed into <code>swap</code> says how: from your wallet through Permit2 (first hop of a VIP swap), or from the settler's own balance (later hops). If the pool asks for more than you signed, Permit2 refuses.</dd>
+      </dl>
+
+      <h3>Generic calls</h3>
+      <dl class="fn">
+        <dt><code>_basic(sellToken, bps, target, offset, data)</code></dt>
+        <dd>Approves <code>target</code> for exactly the amount, writes the amount into <code>data</code> at <code>offset</code> <span class="pill">assembly</span>, and calls it. Two targets are banned: Permit2 (the settler is the spender of your signatures, so a call to Permit2 made as the settler could spend them) and the settler itself (that would skip <code>execute</code>'s checks). This is the "confused deputy" problem. If the target has no code, the call "succeeds" with no effect, so that is treated as a failure.</dd>
+      </dl>
+
+      <h3>Finishing</h3>
+      <dl class="fn">
+        <dt><code>_settle(slippage)</code></dt>
+        <dd>Reads the settler's <i>own</i> balance of the buy token, reverts with <code>TooMuchSlippage</code> if it is below your minimum, and sends it all to the recipient. It deliberately does not measure "how much did the recipient's balance go up": during a <code>BASIC</code> call, someone else could send the recipient tokens in the same transaction and fake a good fill. If <code>buyToken</code> is zero, the actions paid you directly and only the per-hop minimum protects you.</dd>
+        <dt>Helpers</dt>
+        <dd><code>_proportion</code> takes <code>bps</code> of a balance, rounding down. <code>_firstToken</code> and <code>_lastToken</code> <span class="pill">assembly</span> read the ends of a path. <code>SafeTransfer</code> handles tokens like USDT that return nothing from <code>transfer</code>, and treats an address with no code as a failure.</dd>
+      </dl>
+    </section>
+
+    <section class="card" id="h-threats">
+      <h2>6. Attacks and the defenses against them</h2>
+      <p>Each row has a fork test against real mainnet contracts (<a href="https://github.com/Sagar133/0x/blob/main/test/MiniSettler.fork.t.sol" target="_blank" rel="noopener">test/MiniSettler.fork.t.sol</a>) showing that the attack fails.</p>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>Attack</th><th>Defense</th><th>Test</th></tr></thead>
+        <tbody>
+          <tr><td>Submit someone else's signature from the mempool</td><td>Permit2's owner is always <code>_payer</code> = <code>msg.sender</code></td><td><code>test_attack_stolenPermitSignature</code></td></tr>
+          <tr><td>Reuse a signature</td><td>Permit2's nonce bitmap</td><td><code>test_attack_replayPermit</code></td></tr>
+          <tr><td>Call the swap callback directly to get paid</td><td>No callback function; <code>fallback</code> only accepts the one pool being called, once</td><td><code>test_attack_directCallback</code></td></tr>
+          <tr><td>Make the settler call Permit2 through <code>BASIC</code></td><td>Permit2 and the settler itself are banned targets</td><td><code>test_attack_basicTargetsPermit2</code></td></tr>
+          <tr><td>A <code>BASIC</code> target calls back into the settler</td><td>No callback is expected, so <code>fallback</code> reverts</td><td><code>test_attack_basicTriggersUnexpectedCallback</code></td></tr>
+          <tr><td>Pass a fake pool</td><td>Pools are never taken from input; they are derived with CREATE2</td><td><code>test_poolDerivationMatchesFactory</code></td></tr>
+          <tr><td>Sandwich or bad price</td><td>Minimum checked on the settler's own balance, and per hop</td><td><code>test_revert_finalSlippage</code>, <code>test_revert_perLegSlippage</code></td></tr>
+          <tr><td>Use a second signature later in the actions</td><td>Signature-spending actions only at index 0</td><td><code>test_revert_permitNotFirst</code></td></tr>
+          <tr><td>Sign for token A, swap token B</td><td>The permit's token must equal the path's first token</td><td><code>test_revert_vipTokenMismatch</code></td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section class="card" id="h-0x">
+      <h2>7. How the real 0x Settler goes further</h2>
+      <ul>
+        <li><b>Dozens of venues</b>: UniswapV2/V3/V4, Curve, Balancer, Maverick, Ekubo, RFQ market makers, bridges, each with its own action.</li>
+        <li><b>AllowanceHolder</b>: an alternative to Permit2 for wallets that prefer a normal approval. You approve AllowanceHolder; it grants the settler an allowance that lives only for one transaction (in transient storage).</li>
+        <li><b>Flavors</b>: separate deployments for taker-submitted trades (like this one), gasless meta-transactions (the trade is a Permit2 witness), intents, and bridges.</li>
+        <li><b>A registry instead of upgrades</b>: a Deployer contract (an ERC-721) records the current settler for each flavor. Pausing means removing an instance; there is no admin inside a settler.</li>
+        <li><b>Heavy hand-optimization</b>: assembly in about 76 of its 263 source files, custom calldata decoding, and a 512-bit math library. The <a href="#gas">Gas &amp; assembly</a> tab measures what these techniques buy.</li>
+      </ul>
+    </section>
+  </main>
+
+  <main id="tab-gas" role="tabpanel" aria-labelledby="tab-btn-gas" class="tab prose viz-root" hidden>
+    <section class="card">
+      <h2>What assembly buys, measured</h2>
+      <p>Every number on this tab comes from Foundry benchmarks in this repo, except the ones marked as 0x's own published figures. Each benchmark runs the same operation two ways and checks that both give the same result before comparing gas.</p>
+      <div class="tiles" id="gas-tiles"><p class="muted">Loading measurements…</p></div>
+    </section>
+
+    <section class="card">
+      <h2>A whole swap: MiniSettler vs Uniswap's own router</h2>
+      <p>100 tUSD → tETH through the same pool on a Sepolia fork. Each call starts with every contract cold, as in a fresh transaction. Gas is execution only: it leaves out the 21,000 base cost, calldata, and end-of-transaction refunds.</p>
+      <div class="bars" id="chart-swap" aria-describedby="swap-note"></div>
+      <h3>Where the extra gas goes</h3>
+      <p>The router pulls your tokens with a plain <code>transferFrom</code> against a direct approval. MiniSettler instead goes through Permit2, which costs more per swap and buys the no-standing-approval safety model:</p>
+      <ul id="swap-why">
+        <li><b>Calling Permit2</b>: a first call to a cold contract costs 2,600 gas.</li>
+        <li><b>Checking your signature</b>: the <code>ecrecover</code> precompile costs 3,000 gas, plus hashing the EIP-712 message.</li>
+        <li><b>Marking the nonce used</b>: reading the cold bitmap word (2,100) and flipping a bit in it (2,900). If the word is still all zeros, the write costs 20,000 instead: that is the gap between the "first nonce" bar and the others.</li>
+        <li><b>The final <code>_settle</code> hop</b>: sending the output to the settler and then on to you is a second token transfer. The settler's balance goes from zero to nonzero and back, which costs a 20,000-gas write that is mostly refunded at the end of the transaction. Pointing the pool straight at you skips it, but then only the per-hop minimum protects you.</li>
+      </ul>
+      <p id="swap-note" class="muted small"></p>
+    </section>
+
+    <section class="card">
+      <h2>0x Settler's own numbers</h2>
+      <p>The same comparison on mainnet from 0x's repository: a single UniswapV3 swap, USDC → WETH. These are <b>0x's published figures</b>, not measured here; their README notes they are closer to a gas limit than to gas used.</p>
+      <div class="bars" id="chart-0x"></div>
+      <p>Settler VIP (with a warm nonce word) costs <span data-k="zx-diff"></span> more than calling Uniswap's router directly: the same kind of Permit2 overhead MiniSettler pays, made smaller by 0x's heavier optimization. AllowanceHolder, which uses a one-transaction allowance instead of a Permit2 signature, cuts the gap to <span data-k="zx-ah"></span>. Both settlers are far cheaper than 0x's previous design, V4 TransformERC20, when the trade passes through the contract: <span data-k="zx-custody"></span>.</p>
+      <p class="muted small" id="zx-source"></p>
+    </section>
+
+    <section class="card">
+      <h2>Technique by technique</h2>
+      <p>Gas for the operation alone, measured with <code>gasleft()</code> around it, so call overhead is excluded. Bars are scaled within each row; read the numbers to compare rows.</p>
+      <div class="legend" aria-hidden="true">
+        <span><i class="sw s1"></i>Assembly</span>
+        <span><i class="sw s2"></i>Plain Solidity</span>
+      </div>
+      <div class="table-wrap"><table class="data micro" id="table-micro">
+        <thead><tr><th>Technique</th><th class="num">Assembly</th><th class="num">Solidity</th><th class="num">Saved</th><th class="barcol">Comparison</th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+    </section>
+
+    <section class="card">
+      <h2>Trade-offs</h2>
+      <p>Assembly turns off the compiler's safety checks: array bounds, overflow, memory layout, type cleaning. Every block is code an auditor must check by hand. So the question for each technique is whether the saving is worth that.</p>
+      <div class="table-wrap"><table class="data" id="table-tradeoffs">
+        <thead><tr><th>Technique</th><th>What you gain</th><th>What you risk</th><th>Verdict</th></tr></thead>
+        <tbody>
+          <tr><td>Path parsing</td><td>Large saving: <span data-k="hop-x"></span> cheaper than a byte loop, and <span data-k="hop-slice"></span> cheaper than calldata slices. Runs once per hop of every swap.</td><td>Reading past the end of the path. MiniSettler checks the length once (<code>InvalidPath</code>) before any read.</td><td><b>Worth it</b>: hot path, one length check covers it.</td></tr>
+          <tr><td>Writing the amount into calldata</td><td><span data-k="splice-x"></span> cheaper than a byte-by-byte copy.</td><td>Writing outside the buffer. Checked with <code>offset + 32 &gt; length</code> before the write.</td><td><b>Worth it</b>, with the bounds check.</td></tr>
+          <tr><td>Pool address (CREATE2)</td><td><span data-k="pool-saved"></span> gas per hop; no temporary <code>bytes</code> allocation.</td><td>Wrong packing gives a wrong address, and the callback guard then trusts the wrong contract. The test checks against the real factory.</td><td><b>Small win.</b> MiniSettler keeps the readable Solidity version; 0x uses assembly.</td></tr>
+          <tr><td>ERC-20 transfer</td><td><span data-k="xfer-saved"></span> gas (about <span data-k="xfer-pct"></span>): the token's own storage writes dominate.</td><td>Scratch memory reuse, the USDT no-return case and the no-code case must all be handled by hand.</td><td><b>Only at scale.</b> Worth it in a library used everywhere, such as Solady.</td></tr>
+          <tr><td>Branchless select</td><td><span data-k="tern-saved"></span> gas.</td><td>Very little, but it hides intent.</td><td><b>Rarely worth it</b> alone; 0x uses it inside hot loops.</td></tr>
+          <tr><td>Revert bubbling</td><td><span data-k="bub-saved"></span> gas, which hardly matters.</td><td>None if the length comes from the call's return data.</td><td><b>Worth it for correctness</b>: it passes the inner error through unchanged. The Solidity alternative wraps it, so a wallet sees <code>CallFailed(bytes)</code> instead of, say, <code>TooMuchSlippage</code>.</td></tr>
+          <tr><td>Transient guard slot</td><td><span data-k="guard-x"></span> cheaper than a storage slot, before refunds.</td><td>Values survive across calls within one transaction, so they must be cleared deliberately. MiniSettler clears the callback slot before paying.</td><td><b>Always</b>, on chains with EIP-1153. Solidity's <code>transient</code> keyword gives the same opcodes with no assembly.</td></tr>
+        </tbody>
+      </table></div>
+      <h3>How 0x keeps assembly safe</h3>
+      <ul>
+        <li>Blocks are marked <code>assembly ("memory-safe")</code>, a promise the compiler relies on when it moves variables to memory. Breaking that promise is a silent bug, so they are written to touch only scratch space or freshly allocated memory.</li>
+        <li>Small, reviewed helper libraries (<code>Ternary.sol</code>, <code>FastLogic.sol</code>, <code>Revert.sol</code>, <code>UnsafeMath.sol</code>) instead of ad-hoc assembly in business logic.</li>
+        <li>Fork tests against real tokens and pools, fuzzing, and formal verification for math. This repo's <code>MulDiv</code> follows the same approach with Halmos proofs.</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>Reproduce these numbers</h2>
+<pre class="code">GAS_OUT=docs/gas forge test --match-path 'test/gas/*' -vv</pre>
+      <p>That reruns both benchmarks and rewrites the JSON this tab reads. Sources: <a href="https://github.com/Sagar133/0x/blob/main/test/gas/AsmVsSolidity.t.sol" target="_blank" rel="noopener">test/gas/AsmVsSolidity.t.sol</a> (each technique, with equality checks) and <a href="https://github.com/Sagar133/0x/blob/main/test/gas/SwapGas.sepolia.t.sol" target="_blank" rel="noopener">test/gas/SwapGas.sepolia.t.sol</a> (whole swaps). Compiled with solc 0.8.30, <code>via_ir</code>, optimizer 2,000 runs.</p>
+    </section>
+    <div class="tip" id="viz-tip" role="tooltip" hidden></div>
+  </main>
+
   <footer>
     Source: <a href="https://github.com/Sagar133/0x">github.com/Sagar133/0x</a> · Test tokens only, no value.
   </footer>
 
   <div id="toast" role="status" aria-live="polite"></div>
   <script type="module" src="app.js"></script>
+  <script type="module" src="gas.js"></script>
 </body>
 </html>

@@ -10,7 +10,7 @@ via_ir = true
 # Python oracle for the MulDiv differential tests (test/oracle/muldiv.py).
 ffi = true
 # The deploy script writes contract addresses here for the web UI.
-fs_permissions = [{ access = "write", path = "docs/deployments" }]
+fs_permissions = [{ access = "write", path = "docs/deployments" }, { access = "write", path = "docs/gas" }]
 
 [fuzz]
 runs = 10000

@@ -1,0 +1,8 @@
+{
+  "_note": "100 tUSD -> tETH, Sepolia fork, execution gas with every contract cold",
+  "block": 12334612,
+  "router02": 104461,
+  "settlerColdNonce": 168300,
+  "settlerWarmDirect": 124065,
+  "settlerWarmViaSettle": 151210
+}

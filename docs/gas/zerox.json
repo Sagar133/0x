@@ -1,0 +1,16 @@
+{
+  "_source": "0x-settler README, 'Gas usage' section (Foundry snapshots; the README notes the figures are closer to gasLimit than gasUsed). https://github.com/0xProject/0x-settler#gas-usage",
+  "vipUsdcWeth": [
+    { "name": "UniswapRouter V3", "gas": 117706 },
+    { "name": "0x V4 VIP", "gas": 121309 },
+    { "name": "AllowanceHolder VIP", "gas": 122363 },
+    { "name": "Settler VIP (warm)", "gas": 129975 },
+    { "name": "0x V4 Multiplex", "gas": 135211 }
+  ],
+  "custodyUsdcWeth": [
+    { "name": "AllowanceHolder", "gas": 151300 },
+    { "name": "Settler", "gas": 158908 },
+    { "name": "0x V4 TransformERC20", "gas": 239864 }
+  ],
+  "assemblyInSrc": { "occurrences": 471, "filesWithAssembly": 76, "solidityFiles": 263 }
+}

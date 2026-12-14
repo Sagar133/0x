@@ -1,0 +1,32 @@
+{
+  "_note": "gas of the operation only (gasleft deltas), Foundry, via_ir, optimizer 2000 runs",
+  "calldataSplice": {
+    "assembly": 79,
+    "solidity": 6119
+  },
+  "erc20Transfer": {
+    "assembly": 32292,
+    "solidity": 32892
+  },
+  "guardSlot": {
+    "assembly": 631,
+    "solidity": 22434
+  },
+  "pathHop": {
+    "assembly": 79,
+    "solidity": 10692,
+    "solidityCalldataSlice": 698
+  },
+  "poolAddress": {
+    "assembly": 197,
+    "solidity": 493
+  },
+  "revertBubble": {
+    "assembly": 25293,
+    "solidity": 25521
+  },
+  "ternary": {
+    "assembly": 2,
+    "solidity": 44
+  }
+}
