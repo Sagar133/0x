@@ -227,41 +227,76 @@ async function decodeTx(hash) {
     ok: rcpt.status === 'success', fee: rcpt.gasUsed * (rcpt.effectiveGasPrice ?? 0n),
   };
 
-  // What kind of transaction is it?
-  if (same(tx.to, dep.settler)) {
+  // What kind of transaction is it? Smart accounts (EIP-7702, e.g. MetaMask's) send a call
+  // *through* another contract, so tx.to is not the contract that was really called. The real
+  // call is still inside the calldata, and the events show what happened, so use those.
+  const demo = [dep.settler, dep.tUSD, dep.tETH, NFPM];
+  d.via = tx.to && !demo.some((a) => same(a, tx.to)) ? tx.to : null;
+  d.tokenCalled = tx.to;
+  const exec = same(tx.to, dep.settler) ? tryDecode(tx.input, executeAbi) : findEmbedded(tx.input, EXECUTE_SELECTOR, executeAbi);
+  const mintedToMe = events.find((e) => e.kind === 'Transfer' && /^0x0{40}$/i.test(e.from) && same(e.to, account));
+  const myApproval = events.find((e) => e.kind === 'Approval' && same(e.owner, account));
+
+  if (!tx.to) {
+    d.type = 'deploy';
+    d.created = rcpt.contractAddress;
+  } else if (same(tx.to, NFPM)) {
+    d.type = 'liquidity';
+  } else if (exec || events.some((e) => e.kind === 'Swap')) {
     d.type = 'swap';
-    try {
-      const { args } = decodeFunctionData({ abi: executeAbi, data: tx.input });
-      d.slippage = args[0];
-      d.actions = args[1].map((a) => {
-        try { return decodeFunctionData({ abi: actionsAbi, data: a }); } catch { return { functionName: `unknown ${a.slice(0, 10)}` }; }
-      });
-      const vip = d.actions.find((a) => a.functionName === 'UNISWAPV3_VIP' || a.functionName === 'TRANSFER_FROM');
-      if (vip) {
-        d.permit = vip.args[1];
-        const word = d.permit.nonce >> 8n;
-        const bit = d.permit.nonce & 255n;
-        const bitmap = await pub.readContract({ address: dep.permit2, abi: permit2Abi, functionName: 'nonceBitmap', args: [account, word] });
-        d.nonce = { word, bit, used: ((bitmap >> bit) & 1n) === 1n };
-      }
-    } catch { /* not decodable */ }
-  } else if (same(tx.to, dep.tUSD) || same(tx.to, dep.tETH)) {
+    if (exec) await decodeSwap(d, exec.args);
+  } else if (!d.via) {
     try {
       const { functionName, args } = decodeFunctionData({ abi: tokenAbi, data: tx.input });
       d.type = functionName;
       d.callArgs = args;
     } catch { d.type = 'other'; }
-  } else if (!tx.to) {
-    d.type = 'deploy';
-    d.created = rcpt.contractAddress;
-  } else if (same(tx.to, NFPM)) {
-    d.type = 'liquidity';
+  } else if (mintedToMe && events.filter((e) => e.kind === 'Transfer').length === 1) {
+    d.type = 'faucet';
+  } else if (myApproval && !events.some((e) => e.kind === 'Transfer')) {
+    d.type = 'approve';
+    d.callArgs = [myApproval.spender, myApproval.value];
+    d.tokenCalled = myApproval.token;
   } else {
     d.type = 'other';
   }
-  d.tokenCalled = tx.to;
+  if (d.via) d.viaSelector = tx.input.slice(0, 10);
   return d;
 }
+
+const EXECUTE_SELECTOR = '93ef7e1c'; // execute((address,address,uint256),bytes[])
+
+function tryDecode(data, abi) {
+  try { return decodeFunctionData({ abi, data }); } catch { return null; }
+}
+
+/// Finds a call to `selector` embedded anywhere in `input` (an ABI-encoded `bytes` inside a
+/// wrapper call) and decodes it. ABI offsets are relative to the selector, so decoding from
+/// there works even with the wrapper's data after it.
+function findEmbedded(input, selector, abi) {
+  const hex = input.slice(2).toLowerCase();
+  for (let i = hex.indexOf(selector); i !== -1; i = hex.indexOf(selector, i + 1)) {
+    if (i % 2) continue; // must start on a byte boundary
+    const r = tryDecode(`0x${hex.slice(i)}`, abi);
+    if (r) return r;
+  }
+  return null;
+}
+
+async function decodeSwap(d, args) {
+  const { pub, dep, account } = ctx;
+  d.slippage = args[0];
+  d.actions = args[1].map((a) => tryDecode(a, actionsAbi) ?? { functionName: `unknown ${a.slice(0, 10)}` });
+  const withPermit = d.actions.find((a) => a.functionName === 'UNISWAPV3_VIP' || a.functionName === 'TRANSFER_FROM');
+  if (withPermit) {
+    d.permit = withPermit.args[1];
+    const word = d.permit.nonce >> 8n;
+    const bit = d.permit.nonce & 255n;
+    const bitmap = await pub.readContract({ address: dep.permit2, abi: permit2Abi, functionName: 'nonceBitmap', args: [account, word] });
+    d.nonce = { word, bit, used: ((bitmap >> bit) & 1n) === 1n };
+  }
+}
+
 
 // ---------------------------------------------------------------- history: describe
 
@@ -336,6 +371,10 @@ function renderTx(d) {
   const when = new Date(d.time);
   const parts = [];
   parts.push(`<p>${explainType(d)}</p>`);
+  if (d.via) {
+    const how = d.viaSelector === '0xcef6d209' ? ' with <code>redeemDelegations</code>' : '';
+    parts.push(`<p class="note small">Sent through your smart account: your wallet is an EIP-7702 delegated account, so it called ${link('address', d.via, who(d.via))}${how}, which made the call above on your account's behalf. That is also why Permit2 checks your signatures with ERC-1271.</p>`);
+  }
 
   if (d.type === 'swap' && d.actions) {
     const path = d.actions.find((a) => a.functionName?.startsWith('UNISWAPV3'))?.args?.[2];

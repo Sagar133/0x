@@ -8,7 +8,7 @@
 // so the whole flow can be tested without a browser wallet (see script/local-demo.sh).
 
 import {
-  createPublicClient, createWalletClient, custom, http, parseAbi, encodeFunctionData,
+  createPublicClient, createWalletClient, custom, http, fallback, parseAbi, encodeFunctionData,
   encodePacked, parseUnits, formatUnits, maxUint256, BaseError, ContractFunctionRevertedError,
 } from 'https://esm.sh/viem@2.21.54';
 import { sepolia } from 'https://esm.sh/viem@2.21.54/chains';
@@ -440,7 +440,14 @@ async function main() {
     return;
   }
   // Anvil mines instantly, so poll for receipts quickly there; Sepolia blocks are 12s.
-  state.pub = createPublicClient({ chain, transport: http(LOCAL ? LOCAL_RPC : undefined), pollingInterval: LOCAL ? 500 : 4_000 });
+  // Explicit RPCs: viem's default Sepolia endpoint rejects log queries over 100 blocks, which
+  // breaks the activity history. Tenderly serves 5,000-block log ranges over deep history;
+  // publicnode is the backup for everything else.
+  const transport = LOCAL ? http(LOCAL_RPC) : fallback([
+    http('https://sepolia.gateway.tenderly.co'),
+    http('https://ethereum-sepolia-rpc.publicnode.com'),
+  ]);
+  state.pub = createPublicClient({ chain, transport, pollingInterval: LOCAL ? 500 : 4_000 });
   renderContracts();
 
   $('#btn-connect').onclick = () => connect().catch((e) => toast(walletError(e)));

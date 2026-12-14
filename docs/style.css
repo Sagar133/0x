@@ -230,3 +230,4 @@ table.data.compact td, table.data.compact th { padding: 5px 10px 5px 0; }
   details.tx summary { grid-template-columns: auto 1fr; }
   .tx-time { grid-column: 2; }
 }
+.tx-body p.note { border-left: 3px solid var(--accent); padding: 4px 0 4px 10px; margin: 10px 0; }
