@@ -158,12 +158,29 @@ contract MulDivSymbolicTest is Test {
         }
     }
 
-    function check_newtonStep_4(uint256 d, uint256 inv) public pure { _newtonStep(d, inv, 4); }
-    function check_newtonStep_8(uint256 d, uint256 inv) public pure { _newtonStep(d, inv, 8); }
-    function check_newtonStep_16(uint256 d, uint256 inv) public pure { _newtonStep(d, inv, 16); }
-    function check_newtonStep_32(uint256 d, uint256 inv) public pure { _newtonStep(d, inv, 32); }
-    function check_newtonStep_64(uint256 d, uint256 inv) public pure { _newtonStep(d, inv, 64); }
-    function check_newtonStep_128(uint256 d, uint256 inv) public pure { _newtonStep(d, inv, 128); }
+    function check_newtonStep_4(uint256 d, uint256 inv) public pure {
+        _newtonStep(d, inv, 4);
+    }
+
+    function check_newtonStep_8(uint256 d, uint256 inv) public pure {
+        _newtonStep(d, inv, 8);
+    }
+
+    function check_newtonStep_16(uint256 d, uint256 inv) public pure {
+        _newtonStep(d, inv, 16);
+    }
+
+    function check_newtonStep_32(uint256 d, uint256 inv) public pure {
+        _newtonStep(d, inv, 32);
+    }
+
+    function check_newtonStep_64(uint256 d, uint256 inv) public pure {
+        _newtonStep(d, inv, 64);
+    }
+
+    function check_newtonStep_128(uint256 d, uint256 inv) public pure {
+        _newtonStep(d, inv, 128);
+    }
 
     /// Exact division: if d * inv == 1 mod 2^256, then (q*d mod 2^256) * inv == q mod 2^256.
     function check_exactDivision(uint256 q, uint256 d, uint256 inv) public pure {

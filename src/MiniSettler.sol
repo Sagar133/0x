@@ -81,7 +81,9 @@ contract MiniSettler {
     error BadConfig();
 
     constructor(address uniV3Factory, bytes32 uniV3InitHash) {
-        if (uniV3Factory == address(0) || uniV3Factory.code.length == 0 || uniV3InitHash == bytes32(0)) revert BadConfig();
+        if (uniV3Factory == address(0) || uniV3Factory.code.length == 0 || uniV3InitHash == bytes32(0)) {
+            revert BadConfig();
+        }
         UNIV3_FACTORY = uniV3Factory;
         UNIV3_INIT_HASH = uniV3InitHash;
     }
@@ -183,7 +185,9 @@ contract MiniSettler {
         bytes memory firstHopPayment,
         uint256 minBuyAmount
     ) internal returns (uint256 amountOut) {
-        if (path.length < ADDR + HOP || (path.length - ADDR) % HOP != 0) revert InvalidPath();
+        if (path.length < ADDR + HOP || (path.length - ADDR) % HOP != 0) {
+            revert InvalidPath();
+        }
         uint256 hops = (path.length - ADDR) / HOP;
 
         bytes memory payment = firstHopPayment;
@@ -293,8 +297,7 @@ contract MiniSettler {
         _expectedCaller = address(0);
         _expectedSelector = bytes4(0);
 
-        (int256 amount0Delta, int256 amount1Delta, bytes memory cbData) =
-            abi.decode(data[4:], (int256, int256, bytes));
+        (int256 amount0Delta, int256 amount1Delta, bytes memory cbData) = abi.decode(data[4:], (int256, int256, bytes));
         _uniV3SwapCallback(amount0Delta, amount1Delta, cbData);
         return "";
     }
@@ -349,11 +352,7 @@ contract MiniSettler {
         }
     }
 
-    function _hopAt(bytes memory path, uint256 h)
-        private
-        pure
-        returns (address tokenIn, uint24 fee, address tokenOut)
-    {
+    function _hopAt(bytes memory path, uint256 h) private pure returns (address tokenIn, uint24 fee, address tokenOut) {
         assembly ("memory-safe") {
             let p := add(add(0x20, path), mul(h, 23))
             tokenIn := shr(0x60, mload(p))

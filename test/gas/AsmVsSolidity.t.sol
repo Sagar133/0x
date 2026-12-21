@@ -17,7 +17,11 @@ contract Variants {
 
     // ------------------------------------------------------------ 1. parse a path hop
 
-    function hopAsm(bytes calldata path, uint256 h) external view returns (uint256 gasUsed, address a, uint24 f, address b) {
+    function hopAsm(bytes calldata path, uint256 h)
+        external
+        view
+        returns (uint256 gasUsed, address a, uint24 f, address b)
+    {
         bytes memory p = path;
         uint256 g = gasleft();
         assembly ("memory-safe") {
@@ -29,7 +33,11 @@ contract Variants {
         gasUsed = g - gasleft();
     }
 
-    function hopSol(bytes calldata path, uint256 h) external view returns (uint256 gasUsed, address a, uint24 f, address b) {
+    function hopSol(bytes calldata path, uint256 h)
+        external
+        view
+        returns (uint256 gasUsed, address a, uint24 f, address b)
+    {
         bytes memory p = path;
         uint256 g = gasleft();
         uint256 o = h * 23;
@@ -47,7 +55,11 @@ contract Variants {
 
     /// Idiomatic Solidity: calldata slices. Only possible while the path is still calldata;
     /// MiniSettler decodes it to memory first, which is why it uses assembly.
-    function hopSlice(bytes calldata p, uint256 h) external view returns (uint256 gasUsed, address a, uint24 f, address b) {
+    function hopSlice(bytes calldata p, uint256 h)
+        external
+        view
+        returns (uint256 gasUsed, address a, uint24 f, address b)
+    {
         uint256 g = gasleft();
         uint256 o = h * 23;
         a = address(bytes20(p[o:o + 20]));
@@ -87,7 +99,11 @@ contract Variants {
 
     // ------------------------------------------------------------ 3. write the amount into calldata (BASIC)
 
-    function spliceAsm(bytes calldata data, uint256 offset, uint256 amount) external view returns (uint256 gasUsed, bytes memory out) {
+    function spliceAsm(bytes calldata data, uint256 offset, uint256 amount)
+        external
+        view
+        returns (uint256 gasUsed, bytes memory out)
+    {
         out = data;
         uint256 g = gasleft();
         if (offset + 32 > out.length) revert();
@@ -97,7 +113,11 @@ contract Variants {
         gasUsed = g - gasleft();
     }
 
-    function spliceSol(bytes calldata data, uint256 offset, uint256 amount) external view returns (uint256 gasUsed, bytes memory out) {
+    function spliceSol(bytes calldata data, uint256 offset, uint256 amount)
+        external
+        view
+        returns (uint256 gasUsed, bytes memory out)
+    {
         out = data;
         uint256 g = gasleft();
         bytes32 v = bytes32(amount);
@@ -241,23 +261,31 @@ contract AsmVsSolidityTest is Test {
     function test_micro() public {
         // 1. path hop (3-hop path, middle hop)
         bytes memory path = abi.encodePacked(
-            address(0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48), uint24(500),
-            address(0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2), uint24(3000),
-            address(0x6B175474E89094C44Da98b954EedeAC495271d0F), uint24(100),
+            address(0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48),
+            uint24(500),
+            address(0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2),
+            uint24(3000),
+            address(0x6B175474E89094C44Da98b954EedeAC495271d0F),
+            uint24(100),
             address(0xdAC17F958D2ee523a2206206994597C13D831ec7)
         );
         (uint256 ga, address a1, uint24 f1, address b1) = v.hopAsm(path, 1);
         (uint256 gs, address a2, uint24 f2, address b2) = v.hopSol(path, 1);
-        assertEq(a1, a2); assertEq(f1, f2); assertEq(b1, b2);
+        assertEq(a1, a2);
+        assertEq(f1, f2);
+        assertEq(b1, b2);
         assertEq(f1, 3000);
         (uint256 gi, address a3, uint24 f3, address b3) = v.hopSlice(path, 1);
-        assertEq(a1, a3); assertEq(f1, f3); assertEq(b1, b3);
+        assertEq(a1, a3);
+        assertEq(f1, f3);
+        assertEq(b1, b3);
         _row("pathHop", ga, gs, gi);
 
         // 2. CREATE2 pool address (USDC/WETH 0.05%, a real mainnet pool)
         address t0 = 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48;
         address t1 = 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2;
-        address p1; address p2;
+        address p1;
+        address p2;
         (ga, p1) = v.poolAsm(t0, t1, 500);
         (gs, p2) = v.poolSol(t0, t1, 500);
         assertEq(p1, p2);
@@ -266,14 +294,16 @@ contract AsmVsSolidityTest is Test {
 
         // 3. splice the amount into 4 + 5*32 bytes of calldata
         bytes memory data = abi.encodeWithSelector(bytes4(0x12345678), 1, 2, 3, 4, 5);
-        bytes memory o1; bytes memory o2;
+        bytes memory o1;
+        bytes memory o2;
         (ga, o1) = v.spliceAsm(data, 4 + 32, 7 ether);
         (gs, o2) = v.spliceSol(data, 4 + 32, 7 ether);
         assertEq(o1, o2);
         _row("calldataSplice", ga, gs);
 
         // 4. branchless select
-        uint256 r1; uint256 r2;
+        uint256 r1;
+        uint256 r2;
         (ga, r1) = v.ternaryAsm(false, 11, 22);
         (gs, r2) = v.ternarySol(false, 11, 22);
         assertEq(r1, r2);
@@ -298,7 +328,9 @@ contract AsmVsSolidityTest is Test {
         gs = v.guardStorage();
         _row("guardSlot", ga, gs);
 
-        string memory json = vm.serializeString(J, "_note", "gas of the operation only (gasleft deltas), Foundry, via_ir, optimizer 2000 runs");
+        string memory json = vm.serializeString(
+            J, "_note", "gas of the operation only (gasleft deltas), Foundry, via_ir, optimizer 2000 runs"
+        );
         string memory out = vm.envOr("GAS_OUT", string(""));
         if (bytes(out).length != 0) vm.writeJson(json, string.concat(out, "/micro.json"));
     }

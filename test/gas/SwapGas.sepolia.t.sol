@@ -60,9 +60,10 @@ contract SwapGasSepoliaTest is Test, DemoSetup {
         vm.startPrank(warm);
         d.tUSD.faucet();
         d.tUSD.approve(ROUTER02, type(uint256).max);
-        ISwapRouter02(ROUTER02).exactInputSingle(
-            ISwapRouter02.ExactInputSingleParams(address(d.tUSD), address(d.tETH), FEE, warm, AMOUNT, 1, 0)
-        );
+        ISwapRouter02(ROUTER02)
+            .exactInputSingle(
+                ISwapRouter02.ExactInputSingleParams(address(d.tUSD), address(d.tETH), FEE, warm, AMOUNT, 1, 0)
+            );
         vm.stopPrank();
     }
 
@@ -151,7 +152,8 @@ contract SwapGasSepoliaTest is Test, DemoSetup {
         vm.serializeUint(j, "settlerWarmDirect", settlerDirect);
         vm.serializeUint(j, "router02", router);
         vm.serializeUint(j, "block", block.number);
-        string memory json = vm.serializeString(j, "_note", "100 tUSD -> tETH, Sepolia fork, execution gas with every contract cold");
+        string memory json =
+            vm.serializeString(j, "_note", "100 tUSD -> tETH, Sepolia fork, execution gas with every contract cold");
         string memory out = vm.envOr("GAS_OUT", string(""));
         if (bytes(out).length != 0) vm.writeJson(json, string.concat(out, "/swap.json"));
     }

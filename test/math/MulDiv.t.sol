@@ -169,10 +169,7 @@ contract MulDivTest is Test {
     // ------------------------------------------------------------------ algebraic properties
 
     /// floor * d <= x*y < (floor + 1) * d, checked in 512-bit arithmetic.
-    function testFuzz_floorBrackets(uint256 x, uint256 y, uint256 d, uint256 sx, uint256 sy, uint256 sd)
-        public
-        view
-    {
+    function testFuzz_floorBrackets(uint256 x, uint256 y, uint256 d, uint256 sx, uint256 sy, uint256 sd) public view {
         x = _shape(x, sx);
         y = _shape(y, sy);
         d = _shape(d, sd);
@@ -217,8 +214,7 @@ contract MulDivTest is Test {
         cmd[2] = vm.toString(x);
         cmd[3] = vm.toString(y);
         cmd[4] = vm.toString(d);
-        (bool okDown, uint256 down, bool okUp, uint256 up) =
-            abi.decode(vm.ffi(cmd), (bool, uint256, bool, uint256));
+        (bool okDown, uint256 down, bool okUp, uint256 up) = abi.decode(vm.ffi(cmd), (bool, uint256, bool, uint256));
 
         (bool ok, uint256 z) = _try(false, x, y, d);
         assertEq(ok, okDown, "floor: revert mismatch vs python");
@@ -255,7 +251,13 @@ contract MulDivTest is Test {
         assertFalse(ok, "ceil should overflow");
         // Divisor with 250 factors of two exercises the `twos` folding of the high word.
         // Expected values computed with Python big ints.
-        _expect(MAX, (1 << 250) + 12345, 3 << 250, 38597363079105398474523661669562635951089994888546854679819194669304376810004, 38597363079105398474523661669562635951089994888546854679819194669304376810005);
+        _expect(
+            MAX,
+            (1 << 250) + 12345,
+            3 << 250,
+            38597363079105398474523661669562635951089994888546854679819194669304376810004,
+            38597363079105398474523661669562635951089994888546854679819194669304376810005
+        );
     }
 
     function _refFloor(uint256 x, uint256 y, uint256 d) internal pure returns (uint256 q) {

@@ -67,9 +67,8 @@ abstract contract DemoSetup {
 
         // sqrtPriceX96 = sqrt(amount1 / amount0) * 2^96 = sqrt((amount1 << 192) / amount0).
         // Uses the whole-unit price so the shift cannot overflow.
-        uint160 sqrtPriceX96 = token0 == address(d.tETH)
-            ? uint160(_sqrt(PRICE << 192))
-            : uint160(_sqrt((uint256(1) << 192) / PRICE));
+        uint160 sqrtPriceX96 =
+            token0 == address(d.tETH) ? uint160(_sqrt(PRICE << 192)) : uint160(_sqrt((uint256(1) << 192) / PRICE));
 
         INonfungiblePositionManager nfpm = INonfungiblePositionManager(SEPOLIA_NFPM);
         d.pool = nfpm.createAndInitializePoolIfNecessary(token0, token1, FEE, sqrtPriceX96);

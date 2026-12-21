@@ -80,9 +80,10 @@ contract MiniSettlerSepoliaTest is Test, DemoSetup {
         d.tUSD.approve(address(PERMIT2), type(uint256).max);
         vm.stopPrank();
 
-        (uint256 quoted,,,) = IQuoterV2(SEPOLIA_QUOTER_V2).quoteExactInputSingle(
-            IQuoterV2.QuoteExactInputSingleParams(address(d.tUSD), address(d.tETH), 2_500 ether, FEE, 0)
-        );
+        (uint256 quoted,,,) = IQuoterV2(SEPOLIA_QUOTER_V2)
+            .quoteExactInputSingle(
+                IQuoterV2.QuoteExactInputSingleParams(address(d.tUSD), address(d.tETH), 2_500 ether, FEE, 0)
+            );
         uint256 out = _swap(IERC20(address(d.tUSD)), IERC20(address(d.tETH)), 2_500 ether, 7);
         assertEq(out, quoted);
     }

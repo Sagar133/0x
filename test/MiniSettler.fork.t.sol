@@ -35,7 +35,10 @@ contract MiniSettlerForkTest is Test {
 
     function setUp() public {
         vm.createSelectFork(vm.envOr("MAINNET_RPC_URL", string("https://ethereum-rpc.publicnode.com")));
-        settler = new MiniSettler(0x1F98431c8aD98523631AE4a59f267346ea31F984, 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54);
+        settler = new MiniSettler(
+            0x1F98431c8aD98523631AE4a59f267346ea31F984,
+            0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54
+        );
         (taker, takerKey) = makeAddrAndKey("mini-settler taker");
         assertEq(taker.code.length, 0, "taker must be a plain EOA");
 
@@ -180,7 +183,13 @@ contract MiniSettlerForkTest is Test {
         bytes[] memory actions = new bytes[](1);
         actions[0] = abi.encodeCall(
             IMiniSettlerActions.UNISWAPV3_VIP,
-            (taker, p, abi.encodePacked(USDC, uint24(500), WETH), _sign(p, address(settler), takerKey), type(uint256).max)
+            (
+                taker,
+                p,
+                abi.encodePacked(USDC, uint24(500), WETH),
+                _sign(p, address(settler), takerKey),
+                type(uint256).max
+            )
         );
 
         vm.prank(taker);
@@ -239,9 +248,8 @@ contract MiniSettlerForkTest is Test {
     /// signature the attacker supplies, as the settler).
     function test_attack_basicTargetsPermit2() public {
         bytes[] memory actions = new bytes[](1);
-        actions[0] = abi.encodeCall(
-            IMiniSettlerActions.BASIC, (address(USDC), 0, address(PERMIT2), 0, abi.encode(uint256(0)))
-        );
+        actions[0] =
+            abi.encodeCall(IMiniSettlerActions.BASIC, (address(USDC), 0, address(PERMIT2), 0, abi.encode(uint256(0))));
         vm.prank(attacker);
         vm.expectRevert(abi.encodeWithSelector(MiniSettler.ConfusedDeputy.selector, address(PERMIT2)));
         settler.execute(_noSlippage(), actions);
@@ -259,8 +267,7 @@ contract MiniSettlerForkTest is Test {
         bytes[] memory actions = new bytes[](1);
         // BASIC writes the sell amount (0 here) into `data` at `offset`. Point it at the last
         // word, the empty `sig` length inside the callback data, which is already 0.
-        actions[0] =
-            abi.encodeCall(IMiniSettlerActions.BASIC, (address(USDC), 0, pool, swapCall.length - 32, swapCall));
+        actions[0] = abi.encodeCall(IMiniSettlerActions.BASIC, (address(USDC), 0, pool, swapCall.length - 32, swapCall));
 
         vm.prank(attacker);
         vm.expectRevert(MiniSettler.InvalidCallback.selector);
@@ -300,7 +307,8 @@ contract MiniSettlerForkTest is Test {
         MiniSettlerHarness h = new MiniSettlerHarness();
         uint24[3] memory fees = [uint24(500), 3000, 10000];
         for (uint256 i; i < fees.length; ++i) {
-            (, bytes memory ret) = 0x1F98431c8aD98523631AE4a59f267346ea31F984.staticcall(
+            (, bytes memory ret) = 0x1F98431c8aD98523631AE4a59f267346ea31F984
+            .staticcall(
                 abi.encodeWithSignature("getPool(address,address,uint24)", address(WETH), address(USDC), fees[i])
             );
             address expected = abi.decode(ret, (address));
@@ -313,7 +321,10 @@ contract MiniSettlerForkTest is Test {
 
 contract MiniSettlerHarness is MiniSettler {
     constructor()
-        MiniSettler(0x1F98431c8aD98523631AE4a59f267346ea31F984, 0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54)
+        MiniSettler(
+            0x1F98431c8aD98523631AE4a59f267346ea31F984,
+            0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54
+        )
     {}
 
     function pool(address a, address b, uint24 fee) external view returns (address) {
