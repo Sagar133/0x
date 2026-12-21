@@ -52,8 +52,11 @@ forge test -vv                      # uses a public RPC at the latest block
 MAINNET_RPC_URL=<archive rpc> forge test
 ```
 
-There are 13 tests:
-- happy paths: VIP single hop, VIP multihop, a custody split across two fee tiers
+There are 18 tests:
+- happy paths: VIP single hop, VIP multihop, a custody split across two fee tiers, `BASIC` selling
+  through the real Uniswap V2 router (USDC, and BNB, which reverts on `approve(spender, 0)`)
+- `BASIC` approval hygiene: no allowance left when the target takes less than approved, a target's
+  revert bubbling up unchanged, a USDT-like token (no return value, no nonzero-to-nonzero approve)
 - slippage: final check and per-leg check
 - attacks: stolen signature, replayed permit, direct callback call, `BASIC` aimed at Permit2,
   `BASIC` triggering an unarmed pool callback
@@ -64,7 +67,7 @@ tests fail. That check caught a broken first version of the direct-callback test
 low-level `.call`, and `expectRevert` does not fail the test in that case.
 
 Measured: VIP USDC→WETH single hop costs about 183k gas for `execute` (warm, fork test).
-Deployed size is 5,433 bytes.
+Deployed size is 5,852 bytes.
 
 ### Deliberately left out (compared with 0x Settler)
 

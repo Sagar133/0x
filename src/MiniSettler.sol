@@ -327,6 +327,14 @@ contract MiniSettler {
         }
         // A call to an address with no code "succeeds". Treat it as a failure.
         if (ret.length == 0 && target.code.length == 0) revert InvalidTarget(target);
+        // Do not leave the target with an allowance it did not use. Skipped when the target is the
+        // sell token itself (nothing was approved). Skipped on a full fill too: some tokens (BNB)
+        // revert on `approve(spender, 0)`, and with nothing left there is nothing to clear. A
+        // partial fill of such a token still reverts here, on purpose: leaving the allowance
+        // behind would be worse. A target's own revert never reaches this line.
+        if (address(sellToken) != target && sellToken.allowance(address(this), target) != 0) {
+            sellToken.forceApprove(target, 0);
+        }
     }
 
     // ---------------------------------------------------------------------------------------

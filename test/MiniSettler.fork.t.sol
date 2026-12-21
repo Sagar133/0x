@@ -30,6 +30,10 @@ contract MiniSettlerForkTest is Test {
     uint256 takerKey;
     address taker;
     address attacker = makeAddr("attacker");
+    /// BNB: reverts on approve(spender, 0).
+    address constant BNB = 0xB8c77482e45F1F44dE1745F52C74426C631bDD52;
+    /// Uniswap V2 router: pulls the sell token with transferFrom.
+    address constant V2_ROUTER = 0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D;
 
     uint256 constant SELL = 1_000e6; // 1,000 USDC
 
@@ -159,6 +163,120 @@ contract MiniSettlerForkTest is Test {
         assertEq(WETH.balanceOf(taker), out, "reported != received");
         assertGt(out, 0);
         _assertNoCustody();
+    }
+
+    /// BASIC through a real venue that pulls with an allowance (the Uniswap V2 router).
+    /// TRANSFER_FROM pulls the USDC in, BASIC sells all of it, and the final check pays the taker.
+    function test_basic_uniswapV2Router_usdcToWeth() public {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        address[] memory path = new address[](2);
+        path[0] = address(USDC);
+        path[1] = address(WETH);
+        bytes memory swapCall = abi.encodeCall(
+            IUniswapV2Router.swapExactTokensForTokens, (0, 1, path, address(settler), block.timestamp + 1 hours)
+        );
+        uint256 amountInOffset = 4; // first argument; BASIC overwrites it with the sold amount
+
+        bytes[] memory actions = new bytes[](2);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.TRANSFER_FROM, (address(settler), p, _sign(p, address(settler), takerKey))
+        );
+        actions[1] =
+            abi.encodeCall(IMiniSettlerActions.BASIC, (address(USDC), 10_000, V2_ROUTER, amountInOffset, swapCall));
+
+        vm.prank(taker);
+        uint256 out = settler.execute(MiniSettler.Slippage(taker, WETH, 1), actions);
+
+        assertGt(out, 0, "no output");
+        assertEq(WETH.balanceOf(taker), out, "recipient balance != reported output");
+        assertEq(USDC.balanceOf(taker), 0, "taker USDC not spent");
+        assertEq(USDC.allowance(address(settler), V2_ROUTER), 0, "approval left on the router");
+        _assertNoCustody();
+    }
+
+    /// BNB reverts on `approve(spender, 0)`. A full fill leaves nothing to clear, so BASIC must
+    /// not call approve(0) and the sale must work.
+    function test_basic_bnb_fullFill_v2Router() public {
+        IERC20 bnb = IERC20(BNB);
+        uint256 amount = 10e18;
+        deal(address(bnb), address(settler), amount);
+        assertEq(bnb.balanceOf(address(settler)), amount, "deal could not fund the settler with BNB");
+
+        address[] memory path = new address[](2);
+        path[0] = address(bnb);
+        path[1] = address(WETH);
+        bytes memory swapCall = abi.encodeCall(
+            IUniswapV2Router.swapExactTokensForTokens, (0, 1, path, address(settler), block.timestamp + 1 hours)
+        );
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(IMiniSettlerActions.BASIC, (address(bnb), 10_000, V2_ROUTER, 4, swapCall));
+
+        vm.prank(taker);
+        uint256 out = settler.execute(MiniSettler.Slippage(taker, WETH, 1), actions);
+
+        assertGt(out, 0, "no output");
+        assertEq(WETH.balanceOf(taker), out, "recipient balance != reported output");
+        assertEq(bnb.balanceOf(address(settler)), 0, "settler kept BNB");
+        assertEq(bnb.allowance(address(settler), V2_ROUTER), 0, "approval left on the router");
+    }
+
+    /// A target that takes less than it was approved for must not keep the rest of the allowance.
+    function test_basic_noLeftoverApproval_whenTargetTakesLess() public {
+        PartialPuller puller = new PartialPuller();
+        deal(address(USDC), address(settler), SELL);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.BASIC,
+            (address(USDC), 10_000, address(puller), 4 + 32, abi.encodeCall(PartialPuller.pull, (USDC, 0)))
+        );
+
+        vm.prank(taker);
+        settler.execute(_noSlippage(), actions);
+
+        assertEq(USDC.balanceOf(address(puller)), SELL / 2, "target should have taken half");
+        assertEq(USDC.allowance(address(settler), address(puller)), 0, "leftover approval");
+    }
+
+    /// A target's revert reaches the caller byte for byte.
+    function test_basic_targetRevertBubbles() public {
+        PartialPuller puller = new PartialPuller();
+        deal(address(USDC), address(settler), SELL);
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.BASIC,
+            (address(USDC), 10_000, address(puller), 4, abi.encodeCall(PartialPuller.fail, (uint256(0))))
+        );
+        vm.prank(taker);
+        vm.expectRevert(abi.encodeWithSelector(PartialPuller.Boom.selector, uint256(0x1234)));
+        settler.execute(_noSlippage(), actions);
+    }
+
+    /// USDT-like token: `approve` returns nothing and refuses a nonzero -> nonzero change.
+    function test_basic_usdtLikeToken_leftoverCleared() public {
+        UsdtLike usdt = new UsdtLike();
+        PartialPuller puller = new PartialPuller();
+        usdt.mint(address(settler), SELL);
+        bytes[] memory actions = new bytes[](2);
+        // Two rounds, each approving half of the then-current balance. The first leaves an unused
+        // allowance, which is cleared to 0 afterwards, so round two starts from 0 and never does
+        // a nonzero -> nonzero approve. (`forceApprove` would also survive that case, but this
+        // test does not exercise it.)
+        for (uint256 i; i < 2; ++i) {
+            actions[i] = abi.encodeCall(
+                IMiniSettlerActions.BASIC,
+                (
+                    address(usdt),
+                    5_000,
+                    address(puller),
+                    4 + 32,
+                    abi.encodeCall(PartialPuller.pull, (IERC20(address(usdt)), 0))
+                )
+            );
+        }
+        vm.prank(taker);
+        settler.execute(_noSlippage(), actions);
+        assertEq(usdt.allowance(address(settler), address(puller)), 0, "leftover approval");
+        assertGt(usdt.balanceOf(address(puller)), 0, "target took nothing");
     }
 
     // ---------------------------------------------------------------- slippage
@@ -329,5 +447,55 @@ contract MiniSettlerHarness is MiniSettler {
 
     function pool(address a, address b, uint24 fee) external view returns (address) {
         return _uniV3Pool(a, b, fee);
+    }
+}
+
+interface IUniswapV2Router {
+    function swapExactTokensForTokens(
+        uint256 amountIn,
+        uint256 amountOutMin,
+        address[] calldata path,
+        address to,
+        uint256 deadline
+    ) external returns (uint256[] memory amounts);
+}
+
+/// @dev Test-only BASIC target. `pull` takes half of the amount BASIC wrote into `amount`.
+contract PartialPuller {
+    error Boom(uint256 code);
+
+    function pull(IERC20 token, uint256 amount) external {
+        (bool ok,) = address(token).call(abi.encodeCall(IERC20.transferFrom, (msg.sender, address(this), amount / 2)));
+        require(ok, "pull failed");
+    }
+
+    function fail(uint256) external pure {
+        revert Boom(0x1234);
+    }
+}
+
+/// @dev Minimal USDT-like token: no return values, and `approve` reverts on nonzero -> nonzero.
+contract UsdtLike {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external {
+        require(amount == 0 || allowance[msg.sender][spender] == 0, "USDT: reset first");
+        allowance[msg.sender][spender] = amount;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+    }
+
+    function transfer(address to, uint256 amount) external {
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
     }
 }
