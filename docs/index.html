@@ -386,7 +386,7 @@ contract PayWithPermit2 {
 
     <section class="card" id="h-threats">
       <h2>6. Attacks and the defenses against them</h2>
-      <p>Each row has a fork test against real mainnet contracts (<a href="https://github.com/Sagar133/0x/blob/main/test/MiniSettler.fork.t.sol" target="_blank" rel="noopener">test/MiniSettler.fork.t.sol</a>) showing that the attack fails.</p>
+      <p>Each row has a fork test against real mainnet contracts (<a href="https://github.com/Sagar133/0x/blob/main/test/MiniSettler.fork.t.sol" target="_blank" rel="noopener">test/MiniSettler.fork.t.sol</a>) showing that the attack fails, except the last row, which is a known limit.</p>
       <div class="table-wrap"><table class="data">
         <thead><tr><th>Attack</th><th>Defense</th><th>Test</th></tr></thead>
         <tbody>
@@ -399,6 +399,7 @@ contract PayWithPermit2 {
           <tr><td>Sandwich or bad price</td><td>Minimum checked on the settler's own balance, and per hop</td><td><code>test_revert_finalSlippage</code>, <code>test_revert_perLegSlippage</code></td></tr>
           <tr><td>Use a second signature later in the actions</td><td>Signature-spending actions only at index 0</td><td><code>test_revert_permitNotFirst</code></td></tr>
           <tr><td>Sign for token A, swap token B</td><td>The permit's token must equal the path's first token</td><td><code>test_revert_vipTokenMismatch</code></td></tr>
+          <tr><td>Use <code>BASIC</code> to make the settler approve the attacker for a token</td><td><b>Not blocked.</b> The settler is empty between transactions, so the approval is worth nothing then. During a swap that calls attacker code, the final check protects your minimum of the buy token, but nothing above it</td><td><code>test_known_plantedAllowance_lossStopsAtMinimum</code></td></tr>
         </tbody>
       </table></div>
     </section>

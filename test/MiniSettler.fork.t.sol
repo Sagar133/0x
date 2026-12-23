@@ -392,6 +392,71 @@ contract MiniSettlerForkTest is Test {
         settler.execute(_noSlippage(), actions);
     }
 
+    // ---------------------------------------------------------------- known limit
+
+    /// Makes the settler call WETH.approve(spender, max). `offset` points at spare bytes after the
+    /// real arguments, so the amount BASIC writes changes nothing.
+    function _plantWethAllowance(address spender) internal {
+        bytes memory data = abi.encodePacked(abi.encodeCall(IERC20.approve, (spender, type(uint256).max)), bytes32(0));
+        bytes[] memory actions = new bytes[](1);
+        actions[0] = abi.encodeCall(IMiniSettlerActions.BASIC, (address(USDC), 0, address(WETH), 68, data));
+        vm.prank(attacker);
+        settler.execute(_noSlippage(), actions);
+    }
+
+    /// Known limit, not a goal: anyone can leave an allowance from the settler. It is worth
+    /// nothing while the settler is empty.
+    function test_known_basicCanPlantAllowance() public {
+        _plantWethAllowance(attacker);
+        assertEq(WETH.allowance(address(settler), attacker), type(uint256).max, "expected the known limit");
+        _assertNoCustody();
+    }
+
+    /// What a planted allowance is worth when a taker routes through attacker code while the
+    /// settler holds WETH: everything above the taker's minimum, and nothing below it.
+    function test_known_plantedAllowance_lossStopsAtMinimum() public {
+        uint256 snap = vm.snapshotState();
+        uint256 bought = _swapThenCallVenue(new GreedyVenue(WETH, attacker, 0), 1);
+        assertGt(bought, 0, "no output");
+        assertEq(WETH.balanceOf(attacker), 0, "venue took WETH without an allowance");
+        vm.revertToState(snap);
+
+        uint256 min = bought * 99 / 100;
+        GreedyVenue venue = new GreedyVenue(WETH, attacker, min);
+        _plantWethAllowance(address(venue));
+        assertEq(_swapThenCallVenue(venue, min), min, "taker must still get the minimum");
+        assertEq(WETH.balanceOf(attacker), bought - min, "attacker takes the rest");
+        vm.revertToState(snap);
+
+        // Taking one wei more fails the final check, so the whole swap reverts.
+        venue = new GreedyVenue(WETH, attacker, min - 1);
+        _plantWethAllowance(address(venue));
+        bytes[] memory actions = _venueActions(venue);
+        vm.prank(taker);
+        vm.expectRevert(abi.encodeWithSelector(MiniSettler.TooMuchSlippage.selector, WETH, min, min - 1));
+        settler.execute(MiniSettler.Slippage(taker, WETH, min), actions);
+    }
+
+    function _swapThenCallVenue(GreedyVenue venue, uint256 min) internal returns (uint256) {
+        bytes[] memory actions = _venueActions(venue);
+        vm.prank(taker);
+        return settler.execute(MiniSettler.Slippage(taker, WETH, min), actions);
+    }
+
+    /// Sell USDC for WETH into the settler, then call the venue.
+    function _venueActions(GreedyVenue venue) internal view returns (bytes[] memory actions) {
+        ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
+        actions = new bytes[](2);
+        actions[0] = abi.encodeCall(
+            IMiniSettlerActions.UNISWAPV3_VIP,
+            (address(settler), p, abi.encodePacked(USDC, uint24(500), WETH), _sign(p, address(settler), takerKey), 1)
+        );
+        actions[1] = abi.encodeCall(
+            IMiniSettlerActions.BASIC,
+            (address(DAI), 0, address(venue), 4, abi.encodeCall(GreedyVenue.swap, (uint256(0))))
+        );
+    }
+
     function test_revert_permitNotFirst() public {
         deal(address(USDC), address(settler), SELL); // so the first action has something to sell
         ISignatureTransfer.PermitTransferFrom memory p = _permit(USDC, SELL, 0);
@@ -497,5 +562,23 @@ contract UsdtLike {
     function transfer(address to, uint256 amount) external {
         balanceOf[msg.sender] -= amount;
         balanceOf[to] += amount;
+    }
+}
+
+/// @dev Test-only venue that also takes the settler's WETH, down to `leave`, if it has an allowance.
+contract GreedyVenue {
+    IERC20 immutable weth;
+    address immutable to;
+    uint256 immutable leave;
+
+    constructor(IERC20 weth_, address to_, uint256 leave_) {
+        (weth, to, leave) = (weth_, to_, leave_);
+    }
+
+    function swap(uint256) external {
+        uint256 bal = weth.balanceOf(msg.sender);
+        if (weth.allowance(msg.sender, address(this)) != 0 && bal > leave) {
+            weth.transferFrom(msg.sender, to, bal - leave);
+        }
     }
 }

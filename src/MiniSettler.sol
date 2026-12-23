@@ -11,8 +11,11 @@ import {SafeTransfer} from "./lib/SafeTransfer.sol";
 /// @notice A small, readable settlement contract modeled on the architecture of 0x Settler.
 ///
 ///         Design rules:
-///         - It holds no standing allowances and no funds between transactions. Taker funds
-///           come in only through a single-use Permit2 signature.
+///         - Takers never approve it, and it is meant to hold no funds between transactions.
+///           Taker funds come in only through a single-use Permit2 signature.
+///         - It may have given allowances to others. BASIC can call a token's `approve`, so
+///           anyone can leave one. Safety rests on holding no funds between transactions and
+///           on the final slippage check, not on having no allowances.
 ///         - A swap is a list of actions run in order, then one slippage check on the
 ///           settler's own balance.
 ///         - There are no external callback functions. Before calling a pool, the settler
@@ -332,6 +335,8 @@ contract MiniSettler {
         // revert on `approve(spender, 0)`, and with nothing left there is nothing to clear. A
         // partial fill of such a token still reverts here, on purpose: leaving the allowance
         // behind would be worse. A target's own revert never reaches this line.
+        // This covers only `sellToken` -> `target`. If the target is itself a token, `data` can
+        // still approve anyone. See the contract notes.
         if (address(sellToken) != target && sellToken.allowance(address(this), target) != 0) {
             sellToken.forceApprove(target, 0);
         }

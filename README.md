@@ -39,6 +39,12 @@ slippage check:
 - **Pools are derived, not supplied.** Pool addresses come from CREATE2 (factory + init code
   hash), so only genuine UniswapV3 code can be the expected caller.
 - **Confused-deputy protection.** `BASIC` refuses to target Permit2 or the settler itself.
+- **Known limit: the settler can be made to approve others.** `BASIC` can call a token's
+  `approve`, so anyone can leave an allowance *from* the settler. That is worth nothing while
+  the settler is empty. It matters only if a swap calls attacker-controlled code while the settler
+  holds tokens. The final check still guarantees the taker's minimum of the buy token, but
+  not anything above it, or other tokens held at that moment. So set tight minimums and use
+  `BASIC` only with venues you trust.
 - **Slippage is measured on the settler's own balance**, never on the recipient's balance change
   (which a third party could inflate in the same transaction). Per-leg minimums use the
   amount the pool reports.
@@ -52,11 +58,13 @@ forge test -vv                      # uses a public RPC at the latest block
 MAINNET_RPC_URL=<archive rpc> forge test
 ```
 
-There are 18 tests:
+There are 20 tests:
 - happy paths: VIP single hop, VIP multihop, a custody split across two fee tiers, `BASIC` selling
   through the real Uniswap V2 router (USDC, and BNB, which reverts on `approve(spender, 0)`)
 - `BASIC` approval hygiene: no allowance left when the target takes less than approved, a target's
   revert bubbling up unchanged, a USDT-like token (no return value, no nonzero-to-nonzero approve)
+- the known limit: `BASIC` can plant an allowance, and what it can take from a later swap stops
+  at the taker's minimum
 - slippage: final check and per-leg check
 - attacks: stolen signature, replayed permit, direct callback call, `BASIC` aimed at Permit2,
   `BASIC` triggering an unarmed pool callback
