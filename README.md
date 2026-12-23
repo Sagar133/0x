@@ -6,6 +6,8 @@ architecture of [0x Settler](https://github.com/0xProject/0x-settler).
 - `src/MiniSettler.sol`: a small, readable settlement contract (see below)
 - `test/MiniSettler.fork.t.sol`: end-to-end tests against live Ethereum mainnet (real Permit2,
   real UniswapV3 pools, no mocks)
+- `src/pq/PQAccount.sol`: a smart account controlled by a post-quantum key, which swaps through
+  MiniSettler on X Layer (see [Post-quantum account](#post-quantum-account-x-layer))
 - `src/math/MulDiv.sol`: full-precision `x * y / d` with explicit rounding (see below)
 - `docs/`: a static web UI for trying MiniSettler on Sepolia, served by GitHub Pages
   (see [Live demo on Sepolia](#live-demo-on-sepolia))
@@ -88,6 +90,52 @@ Each of these is a natural next step.
 The classic test key `0xA11CE` maps to an address that now has an **EIP-7702 delegation**
 on mainnet. Permit2 therefore checked its signatures with ERC-1271 and rejected them. The
 fork tests use a fresh key and assert that the taker has no code.
+
+## Post-quantum account (X Layer)
+
+A large enough quantum computer could work out an ECDSA private key from its public key, which
+every ordinary wallet reveals with its first transaction. In December 2026
+[X Layer](https://www.okx.com/en-us/learn/x-layer-post-quantum-verifiable), OKX's Ethereum L2,
+added precompiles that check two NIST-standard post-quantum signatures: ML-DSA-65 and
+SLH-DSA-SHA2-128s. This is a small account built on the first one.
+
+- `src/pq/MLDSA65.sol` calls the precompile. A chain without it returns nothing, which counts as
+  an invalid signature.
+- `src/pq/PQAccount.sol` has no ECDSA owner. `execute` runs a signed batch of calls, and anyone
+  can submit it. `isValidSignature` (ERC-1271) lets Permit2 accept the account's signatures.
+
+**MiniSettler did not change.** There are two ways to swap: send the tokens and swap in one signed
+batch, or use Permit2 like an ordinary wallet. The first needs one signature instead of two.
+
+Measured on a live X Layer mainnet node, selling 100 USDT0 for WOKB in one pool:
+
+| Taker | Gas | Calldata |
+|---|---|---|
+| Ordinary wallet, ECDSA through Permit2 | 190,541 | 740 bytes |
+| ML-DSA-65 account, one signature | 332,655 | 6,372 bytes |
+| ML-DSA-65 account, through Permit2 | 463,155 | 11,812 bytes |
+
+These are `eth_estimateGas` results with state overrides. Nothing was deployed and no transaction
+was sent. They are close to, not exactly, like for like: the ordinary wallet had already approved
+Permit2, and the last row includes that approval. Most of the extra cost is calldata: a key and
+signature take 5,261 bytes, while the precompile's documented price is about 9,000 gas.
+
+```bash
+forge test --match-path 'test/pq/*'                 # 11 tests on an X Layer mainnet fork
+forge build && python3 script/pq_live_check.py      # the table above
+test/oracle/mldsa65_check.sh                        # the test signer against OpenSSL 3.5+
+```
+
+Forge does not have the precompile, so the tests forward each check to a real X Layer node.
+Six deliberate bugs were each caught by a test: no key check, a nonce that never moves, a digest
+that does not name the account, no separate message type, trusting an empty reply, and ignoring
+the result. The message-type bug got past the first version of its test, which is why that test
+now signs the inner hash of a batch.
+
+**Limits.** Study code, not audited or deployed. No key rotation or recovery, so a lost key means
+lost funds. No ERC-4337. The account covers its own authority only: the relayer's transaction, the
+tokens' admin keys and the chain itself still rely on other keys. It is a new address, not an
+upgrade of an existing wallet.
 
 ## Live demo on Sepolia
 
